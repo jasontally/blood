@@ -81,6 +81,8 @@ On macOS and Linux, `blood update` installs the latest release, and Blood downlo
 
 Starting in v0.0.23, Blood keeps its cache outside your projects, in `~/.cache/blood` (`%LOCALAPPDATA%\blood\cache` on Windows). See [how to move, limit or clear it](docs/compiler-workflow.md#the-cache).
 
+Blood also supports [bare-metal 32-bit RISC-V targets](docs/riscv32.md) (`--target riscv32imac` and `--target riscv32imafc`).
+
 ## Examples
 
 Paste an example at the end of `main.blood` in the `hello` project and run `blood test`.

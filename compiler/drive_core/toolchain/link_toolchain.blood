@@ -1007,7 +1007,7 @@ priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -
             || after.contains("armelf")
             || after.contains("arm output")
             || (after.contains("i386") && !after.contains("x86-64"))
-        .Wasm32 | .Xtensa => false
+        .Wasm32 | .Xtensa | .Riscv32 => false
     }
 }
 

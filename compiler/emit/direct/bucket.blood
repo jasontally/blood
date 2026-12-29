@@ -563,6 +563,9 @@ priv fn emit_direct_run_bucket_core(
         try { compiler.shard_add_elf_pie_flags(mut assembly, lt, ctx.opts.rt_mode)? } catch {
             compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: sname.clone(), reason }
         }
+        try { compiler.shard_add_target_abi_flags(mut assembly, lt)? } catch {
+            compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: sname.clone(), reason }
+        }
     }
     let shard_ir = try { compiler.shard_finish(assembly, compiler.ShardConfig { target: ctx.target.clone() })? } catch {
         compiler.BodyGap { reason } => fail EmitFault.BodyGap { item: sname.clone(), reason }
