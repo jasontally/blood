@@ -828,6 +828,9 @@ priv fn link_objects_staged(
     started_ns: u64,
 ) -> LinkReceipt needs { std.os.Libc } fails { std.os.Errno, LinkFault } {
     if link_is_archive(plan.kind) { return link_static_archive(plan, inputs, resolved_cc, scratch, started_ns)? }
+    if plan.target.is_bare_metal() && plan.target.is_elf() && plan.target.is_riscv32() {
+        return link_bare_metal_elf(plan, inputs, resolved_cc, scratch, started_ns)?
+    }
     if link_inputs_refused(inputs) is .Some(bad) {
         fail LinkFault.Cc {
             at: "link ${plan.out_path}",

@@ -56,6 +56,10 @@ pub const WASM32_WASI: Target = Target { spec: compiler.TargetSpec.wasm32(.WasiP
 pub const ANDROID_ARM64: Target = Target { spec: .Android }
 /// Bare-metal 32-bit Xtensa ESP32-S3 (single-threaded, ELF object, 32 KiB static heap).
 pub const ESP32S3: Target = Target { spec: .Esp32s3 }
+/// Bare-metal 32-bit RISC-V (`RV32IMAC`, soft-float `ilp32` ABI; e.g. ESP32-C6/C5, RP2350 Hazard3).
+pub const RISCV32_IMAC: Target = Target { spec: .Riscv32Imac }
+/// Bare-metal 32-bit RISC-V (`RV32IMAFC`, hardware single-precision FPU `ilp32f` ABI; e.g. ESP32-P4/S31).
+pub const RISCV32_IMAFC: Target = Target { spec: .Riscv32Imafc }
 
 /// Why `Target.parse` rejected its text: it names no target Blood builds for.
 @derive(std.Eq, std.Show)
@@ -179,6 +183,12 @@ pub fn Target.is_xtensa(t: Target) -> bool {
     t.profile().arch is compiler.TargetArch.Xtensa
 }
 
+/// Whether `t` targets 32-bit RISC-V (`riscv32imac` or `riscv32imafc`).
+@budget(max_heap_allocs: 0)
+pub fn Target.is_riscv32(t: Target) -> bool {
+    t.profile().is_riscv32()
+}
+
 /// The target `text` names: one of the nineteen short names (`macos-arm64`, `wasm32-wasi`,
 /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
 /// one of the three bare WebAssembly spellings (`wasm32`, `wasi`, `wasip1`), or an LLVM triple
@@ -219,6 +229,9 @@ pub fn Target.llvm_triple(t: Target) -> str {
 pub fn run_target_refusal(target: Target) -> Option<str> {
     if target.is_xtensa() {
         return .Some("target '${target.triple()}' is a bare-metal Xtensa target and cannot run directly on this host; build with `blood build --target ${target.profile().spelling()}` and flash it with the ESP-IDF toolchain or run it in an Xtensa simulator")
+    }
+    if target.is_riscv32() {
+        return .Some("target '${target.triple()}' is a bare-metal RISC-V target and cannot run directly on this host; build with `blood build --target ${target.profile().spelling()}` and run in qemu-system-riscv32 or flash to hardware")
     }
     .None
 }

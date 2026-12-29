@@ -919,6 +919,7 @@ pub fn shard_layout(target: LlvmTarget) -> str {
         LlvmTarget.Aarch64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
         LlvmTarget.Esp32s3 => "e-m:e-p:32:32-i64:64-i128:128-n32",
+        LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc => "e-m:e-p:32:32-i64:64-n32-S128",
     }
 }
 
@@ -936,6 +937,30 @@ pub fn target_header(target: LlvmTarget, triple: str) -> str {
     let out = ""
     push_target_header(mut out, target, triple)
     out
+}
+
+/// Target-specific `!llvm.module.flags` metadata merged with any existing `existing_flags`
+/// (such as DWARF debug info version flags). On RV32 ELF, emits the `target-abi` flag (`ilp32`
+/// or `ilp32f`) using metadata node `!90200` (outside DWARF and ObjC `!90100..90104` ranges).
+pub fn target_module_flags_ir(target: LlvmTarget, existing_flags: Option<str>) -> str {
+    if !target_is_riscv32(target) {
+        return match existing_flags {
+            Option.Some(ef) => ef.clone()
+            Option.None => ""
+        }
+    }
+    let abi = target_profile(target).llvm_abi()
+    let def_line = "!90200 = !{i32 1, !\"target-abi\", !\"$abi\"}\n"
+    match existing_flags {
+        Option.Some(ef) => {
+            let close_opt = try { Option<u64>.Some(std.text.find(ef, "}")?) } catch { NotFound {} => Option<u64>.None }
+            match close_opt {
+                Option.Some(idx) => "${ef[0u64..idx]}, !90200${ef[idx..ef.len()]}$def_line"
+                Option.None => "${ef}!llvm.module.flags = !{!90200}\n$def_line"
+            }
+        }
+        Option.None => "!llvm.module.flags = !{!90200}\n$def_line"
+    }
 }
 
 @inline
@@ -967,7 +992,7 @@ pub fn shard_finish(assembly: ShardAssembly, cfg: ShardConfig) -> str fails { Bo
     for i in 0..ng { tags.push((i << 2u64) | 2u64) }
     tags.sort_by(|a: u64, b: u64| -> Ordering { std.text.cmp(shard_tag_key(a, rkeys, fkeys, gkeys), shard_tag_key(b, rkeys, fkeys, gkeys)) })
     let out = str_cap_seed(cap, "source_filename = \"blood\"\n")
-    push_target_header(mut out, target, cfg.target)
+    push_target_header(mut out, target, llvm_ir_triple(target, cfg.target))
     for i in 0..tags.len() {
         let tag = tags[i]
         let kind = tag & 3u64
@@ -1011,6 +1036,7 @@ priv const ELF_PIE_LEVEL_PAYLOAD: str = "!{i32 7, !\"PIE Level\", i32 2}"
 /// them so `Program` and `Library` builds cannot share an object.
 priv fn target_uses_elf_pie_flags(target: LlvmTarget, mode: RtMode) -> bool {
     target_profile(target).obj_format is .Elf && (mode is .Program || mode is .HostExport)
+        && !target_is_riscv32(target)
 }
 
 /// Append ELF `PIC Level = 2` / `PIE Level = 2` module flags to a standalone runtime IR module
@@ -1046,6 +1072,18 @@ pub fn shard_add_elf_pie_flags(mut assembly: ShardAssembly, target: LlvmTarget, 
     shard_add_row(mut assembly, named_row(pic_key, "$pic_key = $ELF_PIC_LEVEL_PAYLOAD\n"))?
     shard_add_row(mut assembly, named_row(pie_key, "$pie_key = $ELF_PIE_LEVEL_PAYLOAD\n"))?
     shard_add_row(mut assembly, EmitRow { kind: RowKind.ModuleFlags, key: "", text: "!llvm.module.flags = !{$pic_key, $pie_key}\n" })?
+}
+
+/// Record the RISC-V `target-abi` module flag (`ilp32` / `ilp32f`) in `assembly` so sharded
+/// modules carry the same ABI metadata as the standalone runtime. Merged with any existing module
+/// flags by [[shard_finish]]. No-op on other targets.
+pub fn shard_add_target_abi_flags(mut assembly: ShardAssembly, target: LlvmTarget) fails { BodyGap } {
+    if !target_is_riscv32(target) { return }
+    let id = shard_next_free_md_id(assembly.rows, 90201)
+    let key = "!$id"
+    let abi = target_profile(target).llvm_abi()
+    shard_add_row(mut assembly, named_row(key, "$key = !{i32 1, !\"target-abi\", !\"$abi\"}\n"))?
+    shard_add_row(mut assembly, EmitRow { kind: RowKind.ModuleFlags, key: "", text: "!llvm.module.flags = !{$key}\n" })?
 }
 
 /// `icmp` predicate, named by its LLVM spelling through `icmp_pred_llvm()`.

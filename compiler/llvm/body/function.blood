@@ -211,7 +211,7 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
         source: run.source.clone(), signal_safe: f.signal_safe,
         clmul_override: run.clmul_override, clmul_twin_callees: run.clmul_twin_callees.clone(),
     }
-    if !target_is_wasm(c.target) { fe.divisions = loop_divisions(f, m, ops, blocks) }
+    if !target_is_wasm(c.target) && !target_is_riscv32(c.target) { fe.divisions = loop_divisions(f, m, ops, blocks) }
     run.state = fe
     let homes = home_function(m, mut e.memo, c, ops)
     let slots = fn_allocas(mut e.out, run.state, m, mut e.memo, f, c.abi, ops, homes)?

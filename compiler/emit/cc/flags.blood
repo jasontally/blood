@@ -41,7 +41,7 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
         if ov == "" { return spec.default_cpu_flag() }
         return match spec.arch() {
             .X86_64 => .Some("-march=$ov"),
-            .Aarch64 | .Xtensa => .Some("-mcpu=$ov"),
+            .Aarch64 | .Xtensa | .Riscv32 => .Some("-mcpu=$ov"),
             .Wasm32 => .Some("-m$ov"),
         }
     }
@@ -149,7 +149,7 @@ priv fn cc_flag_is_target_bound(f: str) -> bool {
         || f == "-arch" || f == "-target-arch-variant"
         || f == "-darwin-target-variant" || f == "-darwin-target-variant-triple"
         || f.starts_with("-Xarch_")
-        || f == "-fPIC"
+        || f == "-fPIC" || f.starts_with("-mabi=")
 }
 
 /// The flags `p`'s OS and object format require of every `.ll` and C compile, in argv order:
@@ -161,6 +161,12 @@ priv fn target_forward_flags(p: compiler.TargetProfile) -> Vec<str> {
     if p.is_windows() { out.push(WINDOWS_UCRT_FLAG.clone()) }
     for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
     if p.is_coff() { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
+    if p.is_riscv32() {
+        out.push("-march=${p.clang_march()}")
+        out.push("-mabi=${p.llvm_abi()}")
+        out.push("-ffunction-sections")
+        out.push("-fdata-sections")
+    }
     out
 }
 
@@ -192,7 +198,7 @@ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>)
                     out.push(if is_gen { "-march=x86-64" } else { "-march=$cpu" })
                 }
                 .Aarch64 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
-                .Wasm32 | .Xtensa => return,
+                .Wasm32 | .Xtensa | .Riscv32 => return,
             }
             for feat: str in spec.features {
                 out.push("-Xclang")
