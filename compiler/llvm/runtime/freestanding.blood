@@ -120,7 +120,7 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     let libc_link = if bare_metal { "weak hidden " } else { link.clone() }
     let clibc: FreestandingCLibc = if bare_metal && rt.mode is RtMode.Library { FreestandingCLibc.Omitted } else { FreestandingCLibc.Included }
     let out = str_cap_seed(64000u64, "source_filename = \"blood\"\n; Freestanding ${triple} runtime\n")
-    push_target_header(mut out, target, triple)
+    push_target_header(mut out, target, llvm_ir_triple(target, triple))
     out.push("\n")
     push_freestanding_intrinsics(mut out, pages)
     push_freestanding_globals(mut out, target, rt.mode, link, rt.arena_capacity_bytes, frame, host_exports, pages)
@@ -146,6 +146,8 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     let fp_attr: str = if target is LlvmTarget.Esp32s3 { "" } else { " \"frame-pointer\"=\"non-leaf\"" }
     out.push("\nattributes #0 = { nounwind \"no-builtins\"${fp_attr} \"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\"${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
     if extra_attrs != "" { out.push(extra_attrs) }
+    let mf = target_module_flags_ir(target, Option.None)
+    if mf != "" { out.push(mf) }
     out
 }
 

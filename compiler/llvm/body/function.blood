@@ -213,7 +213,7 @@ priv fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> (IrFnDef
         source: run.source.clone(), signal_safe: f.signal_safe,
         clmul_override: run.clmul_override, clmul_twin_callees: run.clmul_twin_callees.clone(),
     }
-    if !target_is_wasm(c.target) { fe.divisions = loop_divisions(f, m, ops, blocks) }
+    if !target_is_wasm(c.target) && !target_is_riscv32(c.target) { fe.divisions = loop_divisions(f, m, ops, blocks) }
     run.state = fe
     let sret_gate: PartialSretGate = if steps is StepCount.Off { .Enabled } else { .Off }
     let homes = home_function(m, mut e.memo, c, ops, sret_gate)

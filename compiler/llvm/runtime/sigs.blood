@@ -352,7 +352,7 @@ priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\"
 ///   16-byte SP rounding on non-entry `alloca`s under `inline-asm` probing. Upstream non-Windows
 ///   AArch64 inline probing requires LLVM 18+.
 pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
-    if target_is_wasm(target) || target is LlvmTarget.Esp32s3 { "" }
+    if target_is_wasm(target) || target_is_bare_metal(target) { "" }
     else if target_is_coff(target) { STACK_PROBE_WIN_ATTRS }
     else if target_is_apple_arm64(target) { STACK_PROBE_APPLE_ARM64_ATTRS }
     else { STACK_PROBE_NATIVE_ATTRS }
@@ -437,7 +437,9 @@ pub fn target_setjmp_abi(t: LlvmTarget) -> TargetSetjmpAbi {
         | LlvmTarget.Aarch64WatchosSimulator
         | LlvmTarget.Wasm32Unknown
         | LlvmTarget.Wasm32Wasi
-        | LlvmTarget.Esp32s3 => {
+        | LlvmTarget.Esp32s3
+        | LlvmTarget.Riscv32Imac
+        | LlvmTarget.Riscv32Imafc => {
             let nonlazy = target_uses_nonlazybind(t)
             let jmp_buf_bytes: u64 = if t is LlvmTarget.Aarch64Linux { 320 } else { 256 }
             TargetSetjmpAbi {
@@ -653,6 +655,7 @@ pub fn rt_sig(sym: str) -> Option<RtSig> {
 /// and Wasm stay plain `thread_local` (COFF has no initial-exec model, Wasm is single-threaded).
 pub fn rt_tls_model(mode: RtMode, target: LlvmTarget) -> str {
     if target_is_coff(target) || target_is_wasm(target) { return "thread_local" }
+    if target_is_riscv32(target) { return "thread_local(localexec)" }
     match mode {
         RtMode.Program | RtMode.HostExport => "thread_local(initialexec)"
         RtMode.Library | RtMode.Shared | RtMode.Resident => "thread_local"

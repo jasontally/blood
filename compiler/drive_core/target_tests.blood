@@ -75,6 +75,8 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
         TargetSpecCase { target: ESP32S3, llvm_target: compiler.LlvmTarget.Esp32s3, arch: compiler.TargetArch.Xtensa, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "esp32s3", triple: "xtensa-esp32s3-unknown" },
+        TargetSpecCase { target: RISCV32_IMAC, llvm_target: compiler.LlvmTarget.Riscv32Imac, arch: compiler.TargetArch.Riscv32, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "riscv32imac", triple: "riscv32imac-unknown-none-elf" },
+        TargetSpecCase { target: RISCV32_IMAFC, llvm_target: compiler.LlvmTarget.Riscv32Imafc, arch: compiler.TargetArch.Riscv32, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "riscv32imafc", triple: "riscv32imafc-unknown-none-elf" },
     ]
 }
 
@@ -470,7 +472,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty-one canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-three canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -482,7 +484,7 @@ test "all twenty-one canonical targets differ in equality, ordering, hash, Show,
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 21
+    assert all.len() == 23
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti
@@ -672,5 +674,24 @@ test "esp32s3 is a bare-metal Target with Xtensa LLVM triple and run refusal" {
     assert ESP32S3.llvm_triple() == "xtensa-esp-unknown-elf"
     let refusal = run_target_refusal(ESP32S3)
     assert refusal is Option.Some(why) && why.contains("bare-metal Xtensa target") && why.contains("--target esp32s3")
+    assert run_target_refusal(LINUX_X64) is Option.None
+}
+
+test "riscv32 bare-metal Targets have RISC-V LLVM triple and run refusal" {
+    for (spell, want, short, triple, llvm_triple) in [
+        ("riscv32imac", RISCV32_IMAC, "riscv32imac", "riscv32imac-unknown-none-elf", "riscv32-unknown-none-elf"),
+        ("riscv32imafc", RISCV32_IMAFC, "riscv32imafc", "riscv32imafc-unknown-none-elf", "riscv32-unknown-none-elf"),
+    ] {
+        let pt = Target.parse(spell)?
+        assert pt == want
+        assert pt.profile().spelling() == short
+        assert pt.triple() == triple
+        assert pt.profile().exe_ext() == ".elf"
+        assert pt != LINUX_X64 && pt != ESP32S3
+        assert pt.is_bare_metal() && pt.is_freestanding() && pt.is_riscv32() && !pt.is_xtensa()
+        assert pt.llvm_triple() == llvm_triple
+        let refusal = run_target_refusal(pt)
+        assert refusal is Option.Some(why) && why.contains("bare-metal RISC-V target") && why.contains("--target $short")
+    }
     assert run_target_refusal(LINUX_X64) is Option.None
 }

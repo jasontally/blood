@@ -388,10 +388,29 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
     let triple = emit_cc_effective_triple(cc)
     // A blank triple is the host LLVM defaults to; one naming no supported target takes no Apple
     // or ELF lowering, as `cc_pre_target_flags` adds no format flag for it.
-    let pt_opt = cc_target_resolved(triple)
+    // Bare-metal RV32 passes `--target=riscv32-unknown-none-elf` + `-march=rv32imac|rv32imafc` for
+    // Clang, so recover the exact Blood Target from `-march=` (or `cc.target`) and preserve its
+    // canonical triple on `ObjOptions` so libLLVM selects static relocs, `+m,+a,[+f,]+c`, and ELF
+    // per-symbol sections.
+    let pt_opt: Option<blood.drive_core.Target> = match cc_target_resolved(triple) {
+        Option.Some(pt) => Option.Some(pt)
+        Option.None => if triple.starts_with("riscv32") {
+            let from_march: Option<blood.drive_core.Target> = for idx in 0u64..flags_view.len() {
+                if flags_view[idx] == "-march=rv32imafc" { break Option.Some(blood.drive_core.RISCV32_IMAFC) }
+                if flags_view[idx] == "-march=rv32imac" { break Option.Some(blood.drive_core.RISCV32_IMAC) }
+            } else { Option.None }
+            match from_march {
+                Option.Some(pt) => Option.Some(pt)
+                Option.None => (try blood.drive_core.Target.parse(cc.target)).ok()
+            }
+        } else { Option.None }
+    }
+    if pt_opt is Option.Some(pt) && pt.is_riscv32() {
+        triple = pt.triple()
+    }
     let spec_opt: Option<compiler.TargetSpec> = match pt_opt {
-        .Some(pt) => .Some(compiler.TargetSpec.from_llvm(pt.llvm_target())),
-        .None => cc_emit_target_spec(triple),
+        Option.Some(pt) => Option.Some(compiler.TargetSpec.from_llvm(pt.llvm_target())),
+        Option.None => cc_emit_target_spec(triple),
     }
     let is_x86_64 = spec_opt is .Some(s) && s.arch() is .X86_64
     let is_arm64 = spec_opt is .Some(s) && s.arch() is .Aarch64
@@ -401,6 +420,7 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
     // inlining; simulators, Mac Catalyst and macOS run on the Mac's Apple Silicon floor.
     let default_cpu: str = match spec_opt {
         .Some(s) if s.arch() is .X86_64 => "x86-64",
+        .Some(s) if s.arch() is .Riscv32 => "generic-rv32",
         .Some(s) if compiler.apple_os_runs_on_mac(s.profile().os) => "apple-m1",
         .Some(s) if s.profile().is_apple_arm64() => "apple-a7",
         _ => "generic",
@@ -429,6 +449,11 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
         if f.starts_with("--target=") {
             continue
         }
+        else if pt_opt is Option.Some(pt) && pt.is_riscv32()
+            && (f.starts_with("-march=") || f.starts_with("-mabi="))
+        {
+            continue
+        }
         else if f.starts_with("-march=") && !std.text.contains(f, "+") && !compiler.arm_is_armv_march(f) {
             let val = std.text.trim(f[7u64..f.len()])
             cpu = if val == "" || std.text.eq_ignore_ascii_case(val, "native") { default_cpu.clone() } else { val }
@@ -450,6 +475,9 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
     }
     if is_arm64 {
         emit_push_feature(mut driver_features, compiler.arm_driver_feature_attrs(flags_view))
+    }
+    if pt_opt is Option.Some(pt) && pt.is_riscv32() {
+        emit_push_feature(mut driver_features, pt.profile().llvm_features())
     }
     let features = driver_features
     emit_push_feature(mut features, xclang_features)
