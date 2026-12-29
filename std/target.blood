@@ -1,11 +1,14 @@
 /// Target machine primitives for bare-metal ports: interrupt masking, core identity, special
-/// registers, and compiler-owned task context switch. These declarations lower only on ESP32-S3
-/// (`blood build --target esp32s3`); every other target traps if one is reached.
+/// registers, and compiler-owned task context switch. These declarations lower on ESP32-S3
+/// (`blood build --target esp32s3`) and bare-metal RISC-V (`riscv32imac` / `riscv32imafc`);
+/// other targets trap if one is reached.
 namespace std.target;
 
-/// Xtensa special registers exposed by `std.target.special_read` / `special_write`.
+/// Target special registers exposed by `std.target.special_read` / `special_write`.
+/// `PortMode` reads 0 on Xtensa syscall-based context switch and 1 on direct
+/// cooperative RISC-V context switch.
 @derive(Copy)
-pub enum SpecialReg { Ps, Cpenable, Ccount, Ccompare0, Ccompare1, Ccompare2, Interrupt, Intenable, Threadptr, Intclear }
+pub enum SpecialReg { Ps, Cpenable, Ccount, Ccompare0, Ccompare1, Ccompare2, Interrupt, Intenable, Threadptr, Intclear, PortMode }
 
 @inline
 priv fn target_irq_save_raw() -> u32 = @intrinsic("target_irq_save");
@@ -47,6 +50,7 @@ priv fn special_reg_code(reg: SpecialReg) -> u32 {
         SpecialReg.Ccompare0 => 3u32, SpecialReg.Ccompare1 => 4u32, SpecialReg.Ccompare2 => 5u32,
         SpecialReg.Interrupt => 6u32, SpecialReg.Intenable => 7u32, SpecialReg.Threadptr => 8u32,
         SpecialReg.Intclear => 9u32,
+        SpecialReg.PortMode => 10u32,
     }
 }
 
