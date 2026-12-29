@@ -35,6 +35,8 @@ priv fn riscv32_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     let extra_ir = ""
     let extra_attrs = ""
     push_riscv32_exit_hook(mut extra_ir)
+    push_riscv32_target_helpers(mut extra_ir)
+    extra_attrs = "attributes #3 = { naked nounwind \"no-builtins\" }\n"
     if rt.mode is RtMode.Program {
         push_riscv32_start(mut extra_ir, target)
         extra_attrs.push("attributes #2 = { naked noreturn nounwind \"no-builtins\" }\n")
@@ -58,6 +60,39 @@ priv fn riscv32_ram_page_source() -> FreestandingPageSource {
             ("fail", ["ret i1 false"]),
         ],
     }
+}
+
+/// Target primitives for `std.target` / `std.port` on bare-metal RISC-V: interrupt mask,
+/// single-core id, direct cooperative context prepare/switch for RV32IMAC, halt, port block,
+/// task trampoline, and special-register reads/writes. RV32 cooperative frames are 64 bytes
+/// (ra, s0-s11, a0, pad); no FP callee-saved registers are used on riscv32imac.
+/// Special-register IDs follow the Xtensa enum only where they map cleanly: read 0 = mstatus,
+/// read 2 = cycle; write 0 = mstatus; all other IDs trap until a RISC-V-specific mapping exists.
+priv fn push_riscv32_target_helpers(mut out: str) {
+    out.push("define weak hidden i32 @__blood_riscv_irq_save() #0 {\nentry:\n  %v = call i32 asm sideeffect \"csrrci $0, mstatus, 8\", \"=r,~{memory}\"()\n  ret i32 %v\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_irq_restore(i32 %level) #0 {\nentry:\n  call void asm sideeffect \"csrw mstatus, $0\", \"r,~{memory}\"(i32 %level)\n  ret void\n}\n\n")
+    out.push("define weak hidden i32 @__blood_riscv_core_id() #0 {\nentry:\n  ret i32 0\n}\n\n")
+    out.push("define weak hidden i32 @__blood_riscv_special_read(i32 %reg) #0 {\nentry:\n  switch i32 %reg, label %bad [ i32 0, label %r0 i32 2, label %r2 ]\nr0:\n  %v0 = call i32 asm sideeffect \"csrr $0, mstatus\", \"=r,~{memory}\"()\n  br label %done\nr2:\n  %v2 = call i32 asm sideeffect \"rdcycle $0\", \"=r,~{memory}\"()\n  br label %done\ndone:\n  %res = phi i32 [ %v0, %r0 ], [ %v2, %r2 ]\n  ret i32 %res\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_special_write(i32 %reg, i32 %val) #0 {\nentry:\n  switch i32 %reg, label %bad [ i32 0, label %w0 ]\nw0:\n  call void asm sideeffect \"csrw mstatus, $0\", \"r,~{memory}\"(i32 %val)\n  ret void\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_halt() noreturn nounwind {\nentry:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\nhalt:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_syscall() #0 {\nentry:\n  call void asm sideeffect \"ecall\", \"~{memory}\"()\n  ret void\n}\n\n")
+    // 64-byte RV32 cooperative frame at stack_top - 64. Layout: ra@0, s0..s11@4..48, a0@52.
+    out.push("define weak hidden i32 @__blood_riscv_context_prepare(i32 %stack_top, i32 %entry_pc, i32 %arg, i32 %threadptr) #0 {\nentry:\n")
+    out.push("  %top = and i32 %stack_top, -16\n  %sp = sub i32 %top, 64\n  %p = inttoptr i32 %sp to ptr\n")
+    for off in 0..16 {
+        out.push("  %z${off} = add i32 0, 0\n  %zp${off} = getelementptr inbounds i8, ptr %p, i32 ${off * 4}\n  store i32 %z${off}, ptr %zp${off}, align 4\n")
+    }
+    out.push("  store i32 %entry_pc, ptr %p, align 4\n")
+    out.push("  %a0p = getelementptr inbounds i8, ptr %p, i32 52\n  store i32 %arg, ptr %a0p, align 4\n")
+    out.push("  ret i32 %sp\n}\n\n")
+    out.push("@__blood_riscv_port_block = internal global [8192 x i8] zeroinitializer, align 16\n")
+    out.push("define weak hidden i64 @__blood_riscv_port_root_addr() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_port_block to i64\n  ret i64 %p\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_task_trampoline(i32 %slot) #0 {\nentry:\n  %slotp = inttoptr i32 %slot to ptr\n  %codep = getelementptr inbounds i8, ptr %slotp, i32 16\n  %code32 = load i32, ptr %codep, align 4\n  %argp = getelementptr inbounds i8, ptr %slotp, i32 20\n  %arg = load i32, ptr %argp, align 4\n  %fn = inttoptr i32 %code32 to ptr\n  call fastcc void %fn(i32 %arg, ptr null)\n  call void @__blood_riscv_halt()\n  unreachable\n}\n\n")
+    out.push("define weak hidden i32 @__blood_riscv_task_trampoline_addr() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_task_trampoline to i32\n  ret i32 %p\n}\n\n")
+    // Naked cooperative switch: save ra/s0-s11/sp on current stack, store sp to *save_out,
+    // load target sp from a1, restore ra/s0-s11/a0, skip frame, and return into target.
+    let sw_asm: str = "addi sp, sp, -64\\0A sw ra, 0(sp)\\0A sw s0, 4(sp)\\0A sw s1, 8(sp)\\0A sw s2, 12(sp)\\0A sw s3, 16(sp)\\0A sw s4, 20(sp)\\0A sw s5, 24(sp)\\0A sw s6, 28(sp)\\0A sw s7, 32(sp)\\0A sw s8, 36(sp)\\0A sw s9, 40(sp)\\0A sw s10, 44(sp)\\0A sw s11, 48(sp)\\0A sw zero, 52(sp)\\0A sw sp, 0(a0)\\0A mv sp, a1\\0A lw ra, 0(sp)\\0A lw s0, 4(sp)\\0A lw s1, 8(sp)\\0A lw s2, 12(sp)\\0A lw s3, 16(sp)\\0A lw s4, 20(sp)\\0A lw s5, 24(sp)\\0A lw s6, 28(sp)\\0A lw s7, 32(sp)\\0A lw s8, 36(sp)\\0A lw s9, 40(sp)\\0A lw s10, 44(sp)\\0A lw s11, 48(sp)\\0A lw a0, 52(sp)\\0A addi sp, sp, 64\\0A ret"
+    out.push("define weak hidden void @__blood_riscv_context_switch(i32 %save_out, i32 %new_sp) #3 {\nentry:\n  call void asm sideeffect \"${sw_asm}\", \"~{memory}\"()\n  unreachable\n}\n\n")
 }
 
 /// Default weak bare-metal exit hook: halts the core in a `wfi` loop. Board HALs, RTOS shims, or
