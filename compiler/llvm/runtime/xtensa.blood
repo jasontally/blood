@@ -128,14 +128,15 @@ priv fn push_xtensa_special_regs(mut out: str) {
     let wregs: [str; 8] = ["ps", "cpenable", "ccount", "ccompare0", "ccompare1", "ccompare2", "intset", "intenable"]
     out.push("define weak hidden i32 @__blood_xtensa_special_read(i32 %reg) #0 {\nentry:\n  switch i32 %reg, label %bad [")
     for i in 0..8 { out.push(" i32 ${i}, label %r${i}") }
-    out.push(" i32 8, label %r8 i32 9, label %bad ]\n")
+    out.push(" i32 8, label %r8 i32 10, label %r10 i32 9, label %bad ]\n")
     for i in 0..8 {
         out.push("r${i}:\n  %v${i} = call i32 asm sideeffect \"rsr $0, ${regs[i]}\", \"=a\"()\n  br label %done\n")
     }
     out.push("r8:\n  %v8 = call i32 asm sideeffect \"rur.threadptr $0\", \"=a\"()\n  br label %done\n")
+    out.push("r10:\n  br label %done\n")
     out.push("done:\n  %res = phi i32 [ %v0, %r0 ]")
     for i in 1..8 { out.push(", [ %v${i}, %r${i} ]") }
-    out.push(", [ %v8, %r8 ]\n  ret i32 %res\n")
+    out.push(", [ %v8, %r8 ], [ 0, %r10 ]\n  ret i32 %res\n")
     out.push("bad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
 
     out.push("define weak hidden void @__blood_xtensa_special_write(i32 %reg, i32 %val) #0 {\nentry:\n  switch i32 %reg, label %bad [")
