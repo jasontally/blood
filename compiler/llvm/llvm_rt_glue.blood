@@ -729,7 +729,8 @@ priv fn emit_riscv_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32
         TargetOpKind.FnAddr => {
             let home = reg_home_ptr(fe, args[0])
             let base = if home == "" { ir_id("%areg_", args[0].to_u64()) } else { home }
-            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i32\n", 0, base, d)
+            let n = fresh_tmp(mut fe)
+            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i32\n", n, base, d)
         }
         TargetOpKind.PortRootAddr => {
             fe.traps.sites.push(decl_row("@__blood_riscv_port_root_addr", "declare i64 @__blood_riscv_port_root_addr() nounwind"))
@@ -811,7 +812,8 @@ priv fn emit_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, kind
             // `%arg_0`); only a scratch home uses `%areg_<reg>`.
             let home = reg_home_ptr(fe, args[0])
             let base = if home == "" { ir_id("%areg_", args[0].to_u64()) } else { home }
-            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i32\n", 0, base, d)
+            let n = fresh_tmp(mut fe)
+            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i32\n", n, base, d)
         }
         TargetOpKind.PortRootAddr => {
             fe.traps.sites.push(decl_row("@__blood_xtensa_port_root_addr", "declare i64 @__blood_xtensa_port_root_addr() nounwind"))

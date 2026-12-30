@@ -58,6 +58,7 @@ priv fn rv_class(m: BirModule, abi: CAbi, def: u32, hfa: AapcsHfa) -> str {
             CPass.Wide => "wide"
             CPass.Eightbytes => "eightbytes"
             CPass.Scalar => "scalar"
+            CPass.Array => "array"
             CPass.Memory => "memory"
             CPass.ByVal => "byval"
             CPass.ZeroSized => "zero"
@@ -180,6 +181,20 @@ test "emit_riscv32_rt_ir emits distinct imac/imafc program and library bare-meta
     assert imac_prog.contains("define weak hidden float @__addsf3(")
     assert imac_prog.contains("define weak hidden double @__adddf3(")
     assert imac_prog.contains("define weak hidden i64 @__atomic_load_8(")
+    assert imac_prog.contains("call __blood_riscv_vectors_install")
+    assert imac_prog.contains("@__blood_riscv_vector_table")
+    assert imac_prog.contains(".vectors")
+    assert imac_prog.contains("align 256")
+    assert imac_prog.contains("j __blood_riscv_interrupt_entry")
+    assert imac_prog.contains("@__blood_riscv_interrupt_entry")
+    assert imac_prog.contains("@__blood_riscv_restore_frame")
+    assert imac_prog.contains("@__blood_riscv_isr_dispatch")
+    assert imac_prog.contains("csrw mtvec")
+    assert imac_prog.contains("csrw mie")
+    assert imac_prog.contains("store i32 6272, ptr %msp")
+    assert imac_prog.contains("addi sp, sp, -128")
+    assert imac_prog.contains("@llvm.used = appending global [6 x ptr]")
+    assert !imac_prog.contains("fsw f0, 128(sp)")
 
     let imafc_prog = (RtInput { target: "riscv32imafc-unknown-none-elf", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode: RtMode.Program }).emit_riscv32_rt_ir()?
     assert imafc_prog.contains("target triple = \"riscv32-unknown-none-elf\"")
@@ -187,6 +202,12 @@ test "emit_riscv32_rt_ir emits distinct imac/imafc program and library bare-meta
     assert imafc_prog.contains("define weak void @_start()")
     assert imafc_prog.contains("csrs mstatus")
     assert imafc_prog.contains("fscsr zero")
+    assert imafc_prog.contains("fsw f0, 128(sp)")
+    assert imafc_prog.contains("flw f31, 252(sp)")
+    assert imafc_prog.contains("csrw fcsr")
+    assert imafc_prog.contains("sub i32 %top, 272")
+    assert imafc_prog.contains("addi sp, sp, -272")
+    assert imafc_prog.contains("addi sp, sp, 272")
 
     // Static archive (`RtMode.Library`) must omit `_start` so C/RTOS startup owns the reset vector.
     let imac_lib = (RtInput { target: "riscv32imac", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode: RtMode.Library }).emit_riscv32_rt_ir()?
