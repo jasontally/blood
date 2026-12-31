@@ -165,12 +165,16 @@ priv fn rv64_save_vec(mut s: str) {
     rv64_line(mut s, "csrr t0, vlenb")
     rv64_line(mut s, "slli t1, t0, 5")
     rv64_line(mut s, "sub sp, sp, t1")
-    rv64_line(mut s, "addi sp, sp, -16")
+    rv64_line(mut s, "addi sp, sp, -32")
     rv64_line(mut s, "neg t3, t0")
     rv64_line(mut s, "and sp, sp, t3")
     rv64_line(mut s, "add t2, sp, t1")
     rv64_line(mut s, "csrr t3, vcsr")
     rv64_line(mut s, "sd t3, 0(t2)")
+    rv64_line(mut s, "csrr t3, vtype")
+    rv64_line(mut s, "sd t3, 8(t2)")
+    rv64_line(mut s, "csrr t3, vl")
+    rv64_line(mut s, "sd t3, 16(t2)")
     rv64_line(mut s, "vsetvli zero, zero, e8, m8, ta, ma")
     rv64_line(mut s, "mv t2, sp")
     for i in 0..32u32 {
@@ -179,12 +183,13 @@ priv fn rv64_save_vec(mut s: str) {
     }
 }
 
-/// Restores the vector area relative to the GPR frame pointer in `sp`. Clobbers `t0`-`t4`.
+/// Restores the vector area relative to the GPR frame pointer in `sp`: `v0..v31`, `vtype`,
+/// `vl`, and `vcsr`. Clobbers `t0`-`t6`.
 priv fn rv64_restore_vec(mut s: str) {
     rv64_line(mut s, "csrr t0, vlenb")
     rv64_line(mut s, "slli t1, t0, 5")
     rv64_line(mut s, "sub t2, sp, t1")
-    rv64_line(mut s, "addi t2, t2, -16")
+    rv64_line(mut s, "addi t2, t2, -32")
     rv64_line(mut s, "neg t3, t0")
     rv64_line(mut s, "and t2, t2, t3")
     rv64_line(mut s, "vsetvli zero, zero, e8, m8, ta, ma")
@@ -194,6 +199,9 @@ priv fn rv64_restore_vec(mut s: str) {
         if i < 31u32 { rv64_line(mut s, "add t3, t3, t0") }
     }
     rv64_line(mut s, "add t3, t2, t1")
+    rv64_line(mut s, "ld t4, 8(t3)")
+    rv64_line(mut s, "ld t5, 16(t3)")
+    rv64_line(mut s, "vsetvl t6, t5, t4")
     rv64_line(mut s, "ld t4, 0(t3)")
     rv64_line(mut s, "csrw vcsr, t4")
 }
