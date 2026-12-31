@@ -359,7 +359,7 @@ pub fn qv2_build_shape(mut owner: blood.store_v2.Session, decls: Vec<V2Decl>, pr
 
 /// The target rules a link answers before touching the store: a header needs a library kind, an
 /// Apple app target builds one static archive, bare-metal ELF targets build executables or static
-/// archives (with optional `--linker-script`), WebAssembly targets reject `--emit dylib`,
+/// archives (with `--linker-script` on executables only), WebAssembly targets reject `--emit dylib`,
 /// `--export-rt`, and non-default `--rt-prefix`, and `--staticlib` ships arm64 Apple slices and
 /// Linux/Android ELF targets.
 pub fn qv2_link_refusal(kind: blood.drive_core.LinkKind, target: str, emit_header: Option<str>, rt_prefix: str = "", linker_script: Option<str> = Option.None) -> Option<str> {
