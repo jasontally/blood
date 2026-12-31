@@ -157,6 +157,7 @@ pub fn sn_want_text(want: blood.intrinsics.Want) -> str {
         blood.intrinsics.Want.PlacedSlice => "a slice `[T]` of a value type that is never linear, a borrow, fn or closure"
         blood.intrinsics.Want.PlainSlice => "a plain-bytes slice `[T]` (scalar, `simd`, or fixed array thereof — never `bool`, `str`, pointers, or structs)"
         blood.intrinsics.Want.SlicePair => "`([T], [T])` of the slice's element"
+        blood.intrinsics.Want.Fn => "`fn(u32) -> ()`"
         blood.intrinsics.Want.Elem => "its element `T`"
         blood.intrinsics.Want.SimdAny => "a numeric vector `simd<T, N>`"
         blood.intrinsics.Want.ResultUnitT => "`std.Result<(), T>` of its element"

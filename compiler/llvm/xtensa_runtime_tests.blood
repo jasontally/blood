@@ -1,0 +1,134 @@
+/// Xtensa ESP32-S3 bare-metal runtime and object checks: startup/exit/emutls hooks, byte-loop
+/// memory primitives, weak-hidden libc visibility, and Espressif Clang object emission when the
+/// toolchain is installed.
+namespace compiler;
+
+priv fn xt_rt_input(mode: RtMode) -> RtInput {
+    RtInput { target: "xtensa-esp32s3-unknown", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode }
+}
+
+
+/// Whether optimized IR has `@name` call itself inside its own definition block.
+priv fn xt_fn_calls_self(ir: str, name: str) -> bool {
+    let inside = false
+    for line in std.text.lines(ir) {
+        if line.starts_with("define ") && line.contains("@${name}(") {
+            inside = true
+            continue
+        }
+        if inside && line == "}" {
+            inside = false
+            continue
+        }
+        if inside && line.contains("call ") && line.contains("@${name}(") { return true }
+    }
+    false
+}
+
+test "Xtensa runtime emits bare-metal startup, exit, emutls and word-loop memory hooks" {
+    let prog = xt_rt_input(RtMode.Program).emit_xtensa_rt_ir()?
+    assert prog.contains("target triple = \"xtensa-esp32s3-unknown\"")
+    assert prog.contains("define weak void @_start() #2 section \".text.init\"")
+    assert prog.contains("movi sp, __stack_top")
+    assert prog.contains("movi a2, _vector_table")
+    assert prog.contains("wsr a2, vecbase")
+    assert prog.contains(".iram1.vectors")
+    assert prog.contains("s32e a0, a5, -16")
+    assert prog.contains("rfwo")
+    assert prog.contains("l32e a0, a13, -16")
+    assert prog.contains("rfi 3")
+    assert prog.contains("@__blood_xtensa_vectors_install")
+    assert prog.contains("@__blood_xtensa_isr_dispatch")
+    assert prog.contains("@__blood_xtensa_isr_stack")
+    assert prog.contains("@__blood_xtensa_start_core1")
+    assert prog.contains("define weak hidden float @__divsf3")
+    assert prog.contains("define weak hidden float @__floatundisf")
+    assert prog.contains("define weak hidden i64 @__fixunssfdi")
+    assert prog.contains("define weak hidden float @sqrtf")
+    assert prog.contains("define weak hidden float @__ieee754_sqrtf")
+    assert prog.contains("define weak hidden ptr @__errno")
+    assert prog.contains("@__blood_xtensa_core1_boot")
+    assert prog.contains("@__blood_xtensa_core1_stack")
+    assert prog.contains("__blood_xtensa_restore_entry")
+    assert prog.contains("attributes #3 = { naked noreturn nounwind \"no-builtins\" }")
+    assert prog.contains("wsr a0, cpenable")
+    assert prog.contains("movi a0, 0")
+    assert prog.contains("@__blood_xtensa_main_ptr")
+    assert prog.contains("movi a4, __blood_bare_metal_exit")
+    assert prog.contains("callx8 a4")
+    assert prog.contains("define weak void @__blood_bare_metal_exit(i32 %code) noreturn")
+    assert prog.contains("define weak hidden ptr @__emutls_get_address(ptr %control)")
+    assert prog.contains("define weak hidden ptr @memcpy")
+    assert prog.contains("define weak hidden ptr @memmove")
+    assert prog.contains("define weak hidden ptr @memset")
+    assert prog.contains("load i32, ptr %wps, align 4")
+    assert prog.contains("store i32 %wv, ptr %wpd, align 4")
+    assert prog.contains("store i32 %word, ptr %wpd, align 4")
+    assert prog.contains("%tail_start = add i32 %head, %words4")
+    assert prog.contains("call void @__blood_bare_metal_exit(i32 %code)")
+    assert prog.contains("attributes #2 = { naked noreturn nounwind \"no-builtins\" }")
+    assert prog.contains("define weak hidden i32 @__blood_xtensa_irq_save()")
+    assert prog.contains("@__blood_xtensa_special_read")
+    assert prog.contains("@__blood_xtensa_context_prepare")
+    assert prog.contains("@__blood_xtensa_context_switch")
+    assert prog.contains("@__blood_xtensa_port_block")
+    assert prog.contains("@__blood_xtensa_task_trampoline")
+    assert prog.contains("@__blood_xtensa_port_root_addr")
+    assert prog.contains("@__blood_xtensa_halt")
+    assert !prog.contains("\"frame-pointer\"")
+    assert !prog.contains("probe-stack")
+
+    let lib = xt_rt_input(RtMode.Library).emit_xtensa_rt_ir()?
+    assert !lib.contains("define weak void @_start()")
+    assert !lib.contains(".globl _vector_table")
+    assert lib.contains("__blood_xtensa_vector_table")
+    assert lib.contains(".iram1.vectors")
+    assert lib.contains("@__blood_xtensa_isr_dispatch")
+    assert lib.contains("define weak void @__blood_bare_metal_exit")
+    // Library mode omits the standalone emutls/libc fallbacks so ESP-IDF/libgcc supplies per-task
+    // TLS and its stronger libc allocator and string functions.
+    assert !lib.contains("define weak hidden ptr @__emutls_get_address")
+    assert !lib.contains("define weak hidden ptr @memcpy")
+    assert !lib.contains("define weak hidden ptr @memset")
+    assert !lib.contains("define weak hidden i32 @printf")
+    assert !lib.contains("define weak hidden ptr @malloc")
+    assert lib.contains("define ptr @blood_alloc")
+    assert !lib.contains("\"frame-pointer\"")
+    assert !lib.contains("probe-stack")
+}
+
+test "Espressif Clang compiles Xtensa runtime IR to an Xtensa ELF32 object when installed" {
+    let ir = xt_rt_input(RtMode.Program).emit_xtensa_rt_ir()?
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        if blood.drive_core.xtensa_esp_clang_program() is Option.Some(clang) {
+            let dir = std.os.temp_dir("/tmp", "blood-xtensa-obj")?
+            defer { std.os.remove_all(dir) ?? () }
+            let ir_path = "$dir/rt.ll"
+            let obj_path = "$dir/rt.o"
+            std.sys.Fs.write(ir_path.clone(), std.bytes.of_str(ir))?
+            let cmd = std.sys.command(clang)
+            for a in ["-c", "--target=xtensa-esp-unknown-elf", "-mcpu=esp32s3", "-femulated-tls", "-Wno-override-module", "-ffunction-sections", "-fdata-sections", "-O2", ir_path.clone(), "-o", obj_path.clone()] {
+                std.sys.arg(mut cmd, a)
+            }
+            let out = std.sys.Process.run_status(cmd)?
+            assert blood.drive_core.exit_code(out.status) == 0u32
+            let raw = std.sys.Fs.read(obj_path)?
+            assert raw.len() >= 52u64
+            assert raw[0] == 0x7fu8 && raw[1] == 0x45u8 && raw[2] == 0x4cu8 && raw[3] == 0x46u8
+            assert raw[4] == 1u8 && raw[5] == 1u8
+            let machine: u32 = raw[18].to_u32() | (raw[19].to_u32() << 8u32)
+            assert machine == 94u32
+            let opt_path = "$dir/rt-opt.ll"
+            let opt_cmd = std.sys.command(clang)
+            for a in ["-S", "-emit-llvm", "--target=xtensa-esp-unknown-elf", "-mcpu=esp32s3", "-femulated-tls", "-Wno-override-module", "-O2", ir_path.clone(), "-o", opt_path.clone()] {
+                std.sys.arg(mut opt_cmd, a)
+            }
+            let opt_out = std.sys.Process.run_status(opt_cmd)?
+            assert blood.drive_core.exit_code(opt_out.status) == 0u32
+            let opt_ir = std.sys.Fs.read_text(opt_path)?
+            assert !xt_fn_calls_self(opt_ir, "memcpy")
+            assert !xt_fn_calls_self(opt_ir, "memmove")
+            assert !xt_fn_calls_self(opt_ir, "memset")
+        }
+    }
+}

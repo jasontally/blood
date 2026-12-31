@@ -725,7 +725,7 @@ priv fn tramp_pow2_alloc_bytes(bytes: u64) -> Option<u64> {
 /// Exact LLVM `DataLayout::getTypeAllocSize` in bytes for a register-passed [[CAgg]] carrier `a.ty`.
 priv fn tramp_carrier_alloc_size(a: CAgg, ptr_sz: u64) -> u64 fails { BodyGap } {
     match a.pass {
-        CPass.Hfa | CPass.Scalar => a.size
+        CPass.Hfa | CPass.Scalar | CPass.Array => a.size
         CPass.Word => 8u64
         CPass.Wide | CPass.Pair => 16u64
         CPass.Eightbytes => {
@@ -820,7 +820,7 @@ priv fn tramp_c_struct_ret(mut body: str, mut t: Tramp, m: BirModule, mut memo: 
     let a = c_aggregate(m, mut memo, target, def)?
     match a.pass {
         CPass.ZeroSized => Option<str>.None
-        CPass.Hfa | CPass.Word => { body.push("  %rs = load ${a.ret}, ptr $vp, align ${a.align}\n"); Option<str>.Some("%rs") }
+        CPass.Hfa | CPass.Word | CPass.Array => { body.push("  %rs = load ${a.ret}, ptr $vp, align ${a.align}\n"); Option<str>.Some("%rs") }
         CPass.Memory | CPass.ByVal => {
             body.push("  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align ${a.align} %sret, ptr nonnull align ${a.align} $vp, i64 ${a.size}, i1 false)\n")
             Option<str>.None

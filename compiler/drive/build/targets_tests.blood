@@ -1115,7 +1115,7 @@ test "K2 build targets admit wasm, Apple app, library, header, IR and state flag
         assert qv2_link_refusal(.StaticLib, ok, Option.None) is Option.None
     }
     let win_rule = qv2_link_refusal(.StaticLib, "windows-x64", Option.None)
-    assert win_rule is Option.Some(why) && why == "--staticlib is supported for arm64 Apple and Linux ELF targets only; 'windows-x64' is not supported"
+    assert win_rule is Option.Some(why) && why == "--staticlib is supported for arm64 Apple, Linux ELF, and bare-metal ELF targets only; 'windows-x64' is not supported"
     assert qv2_link_refusal(.StaticLib, "wasm32-unknown-unknown", Option.None) is Option.Some(_)
     for wasm in [
         "wasm32-unknown-unknown", "wasm32-wasip1", "wasm32-unknown", "wasm32-wasi",
@@ -1134,6 +1134,19 @@ test "K2 build targets admit wasm, Apple app, library, header, IR and state flag
         assert qv2_link_refusal(.HostExport, native, .None) is .None
     }
     assert qv2_link_refusal(.StaticLib, "macos-x64", Option.None) is Option.Some(_)
+    // esp32s3 is a bare-metal target: exe and staticlib are supported, libraries other than
+    // static archives are refused, and --linker-script is executable-only.
+    assert qv2_link_refusal(.Executable, "esp32s3", Option.None) is Option.None
+    assert qv2_link_refusal(.Executable, "xtensa-esp32s3-unknown", Option.None, Option.Some("/tmp/board.ld")) is Option.None
+    assert qv2_link_refusal(.StaticLib, "esp32s3", Option.None) is Option.None
+    let esp_cdylib = qv2_link_refusal(.CDylib, "xtensa-esp32s3-unknown", Option.None)
+    assert esp_cdylib is Option.Some(why) && why == "bare-metal target 'xtensa-esp32s3-unknown' supports --emit exe, --emit staticlib, and --emit ir only"
+    assert qv2_link_refusal(.Dylib, "esp32s3", Option.None) is Option.Some(_)
+    assert qv2_link_refusal(.HostExport, "esp32s3", Option.None) is Option.Some(_)
+    let esp_ld_static = qv2_link_refusal(.StaticLib, "esp32s3", Option.None, Option.Some("/tmp/board.ld"))
+    assert esp_ld_static is Option.Some(why) && why == "--linker-script applies to executable links only"
+    let host_ld = qv2_link_refusal(.Executable, "linux-x64", Option.None, Option.Some("/tmp/board.ld"))
+    assert host_ld is Option.Some(why) && why.contains("--linker-script is supported on bare-metal ELF targets only")
     assert qv2_link_refusal(.CDylib, "x86_64-unknown-linux-gnu", Option.Some("app.h")) is Option.None
     assert qv2_link_refusal(.CDylib, "android-arm64", Option.None) is Option.None
     assert qv2_link_refusal(.StaticLib, "android-arm64", Option.None) is Option.Some(_)
@@ -1621,5 +1634,30 @@ test "build refuses directory output paths before compiling" {
         )?
         assert bin_res.code == 0
         assert std.sys.Fs.exists(bin_out)?
+    }
+}
+
+
+test "K2 esp32s3 builds a bare-metal staticlib and C header when Espressif Clang is installed" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        if blood.drive_core.xtensa_esp_clang_program() is Option.Some(_) {
+            let dir = std.os.temp_dir(sse_tmp(), "b2-esp32s3-staticlib")?
+            defer { std.os.remove_all(dir) ?? () }
+            let root = "$dir/app"
+            tgt_lib_app(root, ["xt_add", "xt_pick"], [("lib.blood", "namespace app;\n@export(\"xt_add\") fn xt_add(a: u32, b: u32) -> u32 { a + b }\n@export(\"xt_pick\") fn xt_pick(g: u8) -> f32 { if g == 1 || g == 3 { 15.5 } else { 12.0 } }\n")])?
+            let archive = "$dir/libapp.a"
+            let header = "$dir/include/libapp.h"
+            let cmd = Command.Build { entry: "app", out: archive.clone(), dev: false, kind: .StaticLib, target: "esp32s3", emit_header: Option.Some(header.clone()) }
+            let built = tgt_run(tgt_inv("$dir/db", cmd.clone()), root)?
+            assert built.code == 0u8
+            assert std.sys.Fs.exists(archive.clone())?
+            let text = tgt_read(header)?
+            assert text.contains("xt_add") && text.contains("uint32_t xt_add(uint32_t a, uint32_t b)")
+            assert text.contains("xt_pick")
+            let raw = std.sys.Fs.read(archive)?
+            assert raw.len() >= 8u64 && raw[0] == 33u8 && raw[1] == 60u8 && raw[2] == 97u8 && raw[3] == 114u8
+            let again = tgt_run(tgt_inv("$dir/db", cmd), root)?
+            assert again.code == 0u8 && tgt_read(header)? == text
+        }
     }
 }

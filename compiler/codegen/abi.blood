@@ -9,6 +9,7 @@ pub enum CAbi {
     SysV64,
     Win64,
     Wasm32,
+    Xtensa,
 }
 
 /// The C ABI a target crosses calls under, projected directly from `TARGET_PROFILES`.
@@ -17,8 +18,13 @@ pub fn c_abi(t: LlvmTarget) -> CAbi {
     target_profile(t).c_abi
 }
 
-/// The pointer width a C ABI lays its records out at: 4 bytes on Wasm32, 8 bytes on 64-bit targets.
-pub fn c_abi_ptr(a: CAbi) -> PtrWidth { if a is CAbi.Wasm32 { PtrWidth.B32 } else { PtrWidth.B64 } }
+/// The pointer width a C ABI lays its records out at: 4 bytes on Wasm32 and Xtensa, 8 bytes on 64-bit targets.
+pub fn c_abi_ptr(a: CAbi) -> PtrWidth {
+    match a {
+        CAbi.Wasm32 | CAbi.Xtensa => PtrWidth.B32,
+        CAbi.Aapcs64 | CAbi.SysV64 | CAbi.Win64 => PtrWidth.B64,
+    }
+}
 
 /// The ABI's name, for a refusal that says which convention was asked for.
 pub fn c_abi_name(a: CAbi) -> str {
@@ -27,6 +33,7 @@ pub fn c_abi_name(a: CAbi) -> str {
         CAbi.SysV64 => "SysV64"
         CAbi.Win64 => "Win64"
         CAbi.Wasm32 => "Wasm32"
+        CAbi.Xtensa => "Xtensa"
     }
 }
 
@@ -39,7 +46,7 @@ pub fn c_abi_name(a: CAbi) -> str {
 /// register class (size 0, or only SysV `NO_CLASS` eightbytes): it crosses as no argument at all
 /// and returns `void`, never an `i0`.
 @derive(Copy)
-pub enum CPass { Hfa, Wide, Word, Pair, Eightbytes, Scalar, Memory, ByVal, ZeroSized }
+pub enum CPass { Hfa, Wide, Word, Pair, Eightbytes, Scalar, Array, Memory, ByVal, ZeroSized }
 
 /// What a scalar niche enum's dataful field is in registers, beside the enum's own scalar: the
 /// scalar itself (`Int`), an `i1` widened to the byte it is stored as (`Bool`), or a one-field
@@ -1714,7 +1721,7 @@ priv fn op_capture_outcome(m: BirModule, mut memo: AbiMemo, f: BirFunction, op: 
             let cached = if root_empty { Option.Some(row) } else { Option<u64>.None }
             body_captures_walk(m, mut memo, callee_fn, cached, mut stack, mut clean, root_empty)
         }
-        BirOp.CallFn { .. } | BirOp.CCall { .. } | BirOp.MakeFn { .. } | BirOp.MakeStackFn { .. } => CaptureOutcome.Captures
+        BirOp.CallFn { .. } | BirOp.CCall { .. } | BirOp.MakeFn { .. } | BirOp.MakeStackFn { .. } | BirOp.TargetOp { .. } => CaptureOutcome.Captures
         BirOp.StorePlace { place, src } => {
             let carries = reg_carries_pointer(m, mut memo, f, src)
             bool_capture(carries && !place_writes_private_local(m, memo, f, place))

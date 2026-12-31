@@ -82,6 +82,7 @@ pub fn emit_cc_digest_with_knobs(cc_path: str, target: str, purpose: blood.drive
 
 /// Whether a build of `purpose` and `kind` for `target` compiles in this process with libLLVM.
 priv fn emit_cc_in_process_with_knobs(purpose: blood.drive_core.EmitPurpose, target: str, kind: blood.drive_core.LinkKind, knobs: blood.drive_core.BuildKnobs) -> bool needs { std.os.Libc } {
+    if cc_target_resolved(target) is Option.Some { value: pt } && pt.is_bare_metal() { return false }
     match purpose {
         blood.drive_core.EmitPurpose.Test => test_build_in_process_for(target)
         blood.drive_core.EmitPurpose.Release => {
@@ -103,6 +104,7 @@ priv enum InProcessMode { Off, Auto, Explicit }
 /// (such as `"DEV_CC"` or `"TEST_CC"`).
 priv fn build_in_process_for(target: str, knob_suffix: str) -> InProcessMode needs { std.os.Libc } {
     let .Some(pt) = cc_target_resolved(target) else { return .Off }
+    if pt.is_bare_metal() { return .Off }
     if std.os.windows() || pt.is_coff() || pt.is_android() { return .Off }
     let knob = provide { std.sys.SystemEnv } { std.sys.env_knob(knob_suffix) } ?? ""
     if knob == "libllvm" { return .Explicit }
@@ -135,6 +137,7 @@ pub fn test_build_in_process_for(target: str) -> bool needs { std.os.Libc } {
 priv fn release_build_in_process_with(target: str, lto: blood.drive_core.LtoMode, pgo: blood.drive_core.PgoMode) -> bool needs { std.os.Libc } {
     // A target naming no supported machine has no measured in-process path: keep clang.
     let .Some(pt) = cc_target_resolved(target) else { return false }
+    if pt.is_bare_metal() { return false }
     // COFF targets link through lld-link and this path is unmeasured there: keep clang.
     if std.os.windows() || pt.is_coff() { return false }
     // Wasm Release is a ThinLTO link of clang bitcode and Android targets compile through the NDK
@@ -258,7 +261,7 @@ priv fn emit_cc_clang_identity_for_host(cc_path: str, target: str, purpose: bloo
     let cache_dir = emit_toolchain_cache_dir()
     let norm = cc_target_normalized(target)
     let target_info = cc_target_resolved(norm)
-    let eff_cc = if target_info is .Some(pt) && pt.is_android() {
+    let eff_cc = if target_info is .Some(pt) && (pt.is_android() || pt.is_xtensa()) {
         blood.drive_core.cc_resolve_for_target(cc_path, pt)
     } else { cc_path.clone() }
     let target_flag = cc_compile_target_flag_with(norm, blood.drive_core.env_text(MACOS_DEPLOYMENT_TARGET_ENV))

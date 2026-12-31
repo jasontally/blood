@@ -1841,6 +1841,12 @@ test "push_unit_attr_rows promotes None to Tables on line-table modes and UnitIn
     assert !win_a0.contains("probe-stack") && win_a0.contains("\"stack-probe-size\"=\"4096\"")
     let wasm_a0 = unit_attr0_target(UnitUnwind.None, LlvmTarget.Wasm32Unknown)
     assert !wasm_a0.contains("probe-stack") && !wasm_a0.contains("stack-probe-size")
+    let esp_a0 = unit_attr0_target(UnitUnwind.None, LlvmTarget.Esp32s3)
+    assert !esp_a0.contains("frame-pointer") && !esp_a0.contains("probe-stack") && !esp_a0.contains("stack-probe-size")
+    let esp_rows: Vec<EmitRow> = []
+    push_unit_attr_rows(mut esp_rows, UnitUnwind.None, LlvmTarget.Esp32s3, LocateMode.Profile, TargetCpuAttrs {}, Sanitizer.None)
+    let esp_prof = esp_rows[0].text.clone()
+    assert !esp_prof.contains("frame-pointer") && !esp_prof.contains("probe-stack")
 
     let lines_none = unit_attr0_for(UnitUnwind.None, LocateMode.Lines)
     assert lines_none.starts_with("attributes #0 = { nounwind uwtable \"frame-pointer\"=\"non-leaf\" ")

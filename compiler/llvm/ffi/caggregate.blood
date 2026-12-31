@@ -19,13 +19,13 @@ priv fn zero_sized_agg(l: TypeLayout) -> CAgg {
 /// The one place a C record is classified for `t`; every call, declaration and trampoline reads it.
 pub fn c_aggregate(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, def: u32) -> CAgg fails { BodyGap } {
     check_c_def_target_int(m, t, def)?
-    c_aggregate_abi_with(m, mut memo, c_abi(t), def, AapcsHfa.Allow, aapcs_align_for(t))?
+    c_aggregate_abi_with(m, mut memo, c_abi(t), def, AapcsHfa.Allow, aapcs_align_for(t), true)?
 }
 
 /// Parameter classification for `t` with explicit AAPCS64 HFA policy (used by ARM64 Windows variadic calls).
 pub fn c_aggregate_param(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, def: u32, hfa: AapcsHfa) -> CAgg fails { BodyGap } {
     check_c_def_target_int(m, t, def)?
-    c_aggregate_abi_with(m, mut memo, c_abi(t), def, hfa, aapcs_align_for(t))?
+    c_aggregate_abi_with(m, mut memo, c_abi(t), def, hfa, aapcs_align_for(t), false)?
 }
 
 /// The one place a C record is classified for `abi`, whichever target asked. The memo must be laid
@@ -43,7 +43,7 @@ pub fn c_agg_type_name(m: BirModule, mut memo: EmitMemo, def: u32) -> str fails 
     }
 }
 
-pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u32, hfa: AapcsHfa, aapcs_align: AapcsAlign) -> CAgg fails { BodyGap } {
+pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u32, hfa: AapcsHfa, aapcs_align: AapcsAlign, is_ret: bool = false) -> CAgg fails { BodyGap } {
     let is_struct = memo_struct_row(memo.abi, def) is Option.Some
     let l: TypeLayout = if is_struct {
         (struct_plan(m, mut memo.abi, def) ?? fail BodyGap { reason: "invalid C record" }).total
@@ -59,7 +59,30 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
         CAbi.SysV64 => sysv_agg(m, mut memo.abi, def, tname, l)
         CAbi.Win64 => win64_agg(l)
         CAbi.Wasm32 => wasm32_agg(m, mut memo.abi, def, tname, l, is_struct)
+        CAbi.Xtensa => xtensa_agg(tname, l, is_ret)
     }
+}
+
+
+/// Xtensa windowed C ABI (ESP-IDF/LLVM): records up to 24 bytes cross as a scalar `i32` when
+/// they fit in one 4-byte word, or as an `[N x i32]` / `[N x i64]` register array (64-bit element
+/// arrays when the record is 8-byte aligned, matching Clang's Xtensa coercion); larger records
+/// cross by pointer (`byval`).
+priv fn xtensa_agg(tname: str, l: TypeLayout, is_ret: bool) -> CAgg {
+    if l.size == 0 { return zero_sized_agg(l) }
+    if l.size <= 4u64 {
+        return CAgg { pass: CPass.Scalar, ty: "i32", ret: "i32", arg: "i32", size: l.size, align: l.align, regs: l.size }
+    }
+    // Xtensa returns only a2..a5 (16 bytes) in registers; larger records return through sret.
+    if is_ret && l.size > 16u64 {
+        return CAgg { pass: CPass.Memory, ty: "ptr", ret: "ptr", arg: "ptr noalias nonnull align ${l.align}", size: l.size, align: l.align, regs: 0 }
+    }
+    if l.size > 24u64 { return byval_agg(tname, l, l.align) }
+    let wide = l.align >= 8u64
+    let elem = if wide { 8u64 } else { 4u64 }
+    let count = (l.size + elem - 1u64) / elem
+    let ty = if wide { "[$count x i64]" } else { "[$count x i32]" }
+    CAgg { pass: CPass.Array, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs: l.size }
 }
 
 /// A record passed as a caller copy the callee reads in place through `byval`, whose copy sits at
@@ -390,7 +413,7 @@ priv fn c_agg_needs_prezero(a: CAgg) -> bool {
     if a.size == 0 { return false }
     match a.pass {
         CPass.Memory | CPass.ByVal | CPass.ZeroSized => true
-        CPass.Hfa | CPass.Word | CPass.Scalar => false
+        CPass.Hfa | CPass.Word | CPass.Scalar | CPass.Array => false
         CPass.Wide | CPass.Pair | CPass.Eightbytes => a.skip > 0 || c_agg_fit(a) < a.size
     }
 }
@@ -423,7 +446,7 @@ pub fn c_agg_result(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
             c_emit_wasm_host_leave(mut out, fe, leave_id)
             push_ir_store(mut out, fe, ret, chfar, dptr, align)
         }
-        CPass.Word | CPass.Scalar => {
+        CPass.Word | CPass.Scalar | CPass.Array => {
             let stk_al: u64 = if align > 8 { align } else { 8u64 }
             let cirr = ir_id("%cirr_", n)
             inst_ir3(mut out, fe, "  ~0 = call ~1 ~2", cirr, ret, callee)
@@ -467,7 +490,7 @@ pub fn c_agg_arg_ptr(mut out: str, mut fe: FnEmitter, mut s: CSite, src_ptr: str
         push_ir_load(mut out, fe, chfa, arr_ty, src_ptr, align)
         c_operand(mut s, arr_ty, a.arg, chfa)
     } else if a.pass is CPass.ByVal { c_operand(mut s,"ptr",a.arg,src_ptr) }
-    else if a.pass is CPass.Scalar {
+    else if a.pass is CPass.Scalar || a.pass is CPass.Array {
         let stk_al: u64 = if align > 8 { align } else { 8u64 }
         let stk = c_slot(mut fe)
         let n = fresh_tmp(mut fe)

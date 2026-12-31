@@ -145,6 +145,7 @@ priv fn intrinsic_summary_build(g: blood.cfg.Cfg, row: blood.intrinsics.Intrinsi
         }
     }
     else if row is blood.intrinsics.IntrinsicId.AtomicIntoInner && args.len() == 1 && !arg_is_task && may_borrow { result.push(blood.OriginSource.Held { input: 0, steps: [blood.PathStep.Field { index: 0 }] }) }
+    else if row is blood.intrinsics.IntrinsicId.TargetRootSlice || row is blood.intrinsics.IntrinsicId.RtSliceMutAt { result.push(blood.OriginSource.Pinned) }
     let escapes: Vec<blood.EscapeRow> = []
     // A value stored into a buffer takes what it held with it, and leaves its own place free.
     if row is blood.intrinsics.IntrinsicId.BufFilled && args.len() == 2 {
@@ -170,7 +171,7 @@ priv fn intrinsic_summary_build(g: blood.cfg.Cfg, row: blood.intrinsics.Intrinsi
     }
     let hcap = blood.intrinsics.host_caps_of_id(row)
     let is_split = row is blood.intrinsics.IntrinsicId.SliceSplitAtMut
-    let ret_kind = if row is blood.intrinsics.IntrinsicId.BufSliceMut || is_split { blood.LoanKind.Mut } else { blood.LoanKind.View }
+    let ret_kind = if row is blood.intrinsics.IntrinsicId.BufSliceMut || row is blood.intrinsics.IntrinsicId.RtSliceMutFromParts || row is blood.intrinsics.IntrinsicId.RtSliceMutAt || row is blood.intrinsics.IntrinsicId.TargetRootSlice || is_split { blood.LoanKind.Mut } else { blood.LoanKind.View }
     let out = sg_seal(reads, changes, 1, result, out_steps, ret_kind, r.total, r.deterministic, r.deterministic || r.worker_sync, transient, escapes, [], seal_hash && hcap == 0u32 && !is_split)
     if is_split {
         let src: Vec<blood.OriginSource> = [blood.OriginSource.Storage { input: 0, steps: [] }]

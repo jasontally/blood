@@ -434,7 +434,7 @@ priv fn sg_sources_max_depth(srcs: Vec<blood.OriginSource>, best: u64) -> u64 {
     for x in srcs {
         let len: u64 = match x {
             blood.OriginSource.Storage { steps, .. } | blood.OriginSource.Held { steps, .. } | blood.OriginSource.TypeSlot { steps, .. } | blood.OriginSource.CallableEnv { steps, .. } => steps.len()
-            blood.OriginSource.ScopedService { .. } | blood.OriginSource.CopiedReadOnly => 0u64
+            blood.OriginSource.ScopedService { .. } | blood.OriginSource.CopiedReadOnly | blood.OriginSource.Pinned => 0u64
         }
         if len > m { m = len }
     }

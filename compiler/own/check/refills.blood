@@ -868,6 +868,11 @@ priv fn check_handle_once(
                 continue
             }
             if check_plain_pair_allowed(g, d, id, path, read, a, b, to) { continue }
+            // A pinned root slice owns one `ScopedCell` mut loan for both its header and its
+            // element slots; those slots view the same root slice rather than two handles.
+            // Ceiling: slots have no per-slot root identity; revisit if roots become multi-slot.
+            let pair_meta = flow.loans.metas[li]
+            if pair_meta.kind is blood.LoanKind.Mut && pair_meta.source is LoanSource.ScopedCell { continue }
             let why = Why.Loan {
                 local: check_path_local(d, a),
                 lender: check_loan_lender(d, flow.loans, li),

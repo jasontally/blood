@@ -88,3 +88,136 @@ pub fn std.mem.trim_heap() -> bool {
     if std.perf.steps() != 0u64 { return false }
     std.rt.trim_heap()
 }
+
+// ---------------------------------------------------------------------------
+// Root-vouched fixed memory regions
+// ---------------------------------------------------------------------------
+
+/// A platform-owned byte range `[base, base + bytes)` vouched for by a root.
+@derive(Copy, Eq, Show)
+pub struct std.mem.MemoryRegion {
+    pub base: u64
+    pub bytes: u64
+}
+
+/// A fixed-size map of owned memory regions, built by a platform root and handed
+/// to [[std.mem.AddressedMemory.Regions]] to permit slices over that memory.
+/// At most [[std.mem.MEMORY_MAX_REGIONS]] disjoint non-empty ranges.
+pub const std.mem.MEMORY_MAX_REGIONS: u64 = 8
+
+pub struct std.mem.MemoryMap {
+    priv regions: [std.mem.MemoryRegion; 8]
+    priv count: u64
+}
+
+/// An empty memory map.
+pub fn std.mem.MemoryMap.empty() -> std.mem.MemoryMap {
+    std.mem.MemoryMap { regions: [std.mem.MemoryRegion { base: 0u64, bytes: 0u64 }; 8], count: 0u64 }
+}
+
+/// Adds one owned range. Rejects zero base, empty ranges, address overflow,
+/// duplicate or overlapping ranges, and more than eight regions.
+pub fn std.mem.MemoryMap.add(mut m: std.mem.MemoryMap, base: u64, bytes: u64) -> bool {
+    if base == 0u64 || bytes == 0u64 { return false }
+    if bytes > std.u64.MAX - base { return false }
+    let end: u64 = base + bytes
+    let i: u64 = 0u64
+    while i < m.count {
+        let r: std.mem.MemoryRegion = m.regions[i]
+        let rend: u64 = r.base + r.bytes
+        if base < rend && r.base < end { return false }
+        i += 1u64
+    }
+    if m.count >= std.mem.MEMORY_MAX_REGIONS { return false }
+    m.regions[m.count] = std.mem.MemoryRegion { base: base, bytes: bytes }
+    m.count += 1u64
+    true
+}
+
+/// Number of registered regions.
+pub fn std.mem.MemoryMap.count(m: std.mem.MemoryMap) -> u64 { m.count }
+
+/// The registered region wholly containing `[addr, addr + bytes)` when aligned
+/// to `align`, or `None`.
+pub fn std.mem.MemoryMap.region_for(m: std.mem.MemoryMap, addr: u64, bytes: u64, align: u64) -> Option<std.mem.MemoryRegion> {
+    if align == 0u64 || (align & (align - 1u64)) != 0u64 { return .None }
+    if addr == 0u64 || bytes == 0u64 { return .None }
+    if (addr & (align - 1u64)) != 0u64 { return .None }
+    if bytes > std.u64.MAX - addr { return .None }
+    let end: u64 = addr + bytes
+    let i: u64 = 0u64
+    while i < m.count {
+        let r: std.mem.MemoryRegion = m.regions[i]
+        if addr >= r.base && end <= r.base + r.bytes { return .Some(r) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Whether `[addr, addr + bytes)` is aligned to `align` and lies wholly inside
+/// one registered region.
+pub fn std.mem.MemoryMap.contains(m: std.mem.MemoryMap, addr: u64, bytes: u64, align: u64) -> bool {
+    match std.mem.MemoryMap.region_for(m, addr, bytes, align) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+/// Capability-checked validation of root-owned fixed memory. Callers must
+/// hold this capability; a root provides [[std.mem.AddressedMemory.Regions]]
+/// with the exact ranges it owns (heap allocations and linker reservations).
+pub shareable service std.mem.AddressedMemory {
+    fn contains(addr: u64, bytes: u64, align: u64) -> bool;
+}
+
+/// The live layer over a root-vouched [[std.mem.MemoryMap]].
+pub layer std.mem.AddressedMemory.Regions(move map: std.mem.MemoryMap): std.mem.AddressedMemory {
+    fn contains(addr: u64, bytes: u64, align: u64) -> bool {
+        std.mem.MemoryMap.contains(map, addr, bytes, align)
+    }
+}
+
+/// A validated, non-forgeable handle to one fixed memory range. Created only
+/// through [[std.mem.OwnedMemory.open]], which requires the
+/// [[std.mem.AddressedMemory]] capability and checks the root's memory map.
+/// Slice methods borrow the handle, so the borrow checker keeps every slice
+/// within the handle's lifetime.
+pub struct std.mem.OwnedMemory {
+    priv base: u64
+    priv bytes: u64
+    /// Makes the handle affine (single-owner, not `Copy`).
+    priv marker: std.sync.Atomic<u32>
+}
+
+/// Opens a handle over `[addr, addr + bytes)` when aligned to `align` and
+/// contained in a root-registered [[std.mem.MemoryMap]] region.
+pub fn std.mem.OwnedMemory.open(addr: u64, bytes: u64, align: u64) -> Option<std.mem.OwnedMemory> needs { std.mem.AddressedMemory } {
+    if !std.mem.AddressedMemory.contains(addr, bytes, align) { return .None }
+    .Some(std.mem.OwnedMemory { base: addr, bytes: bytes, marker: std.sync.Atomic.new<u32>(0u32) })
+}
+
+pub fn std.mem.OwnedMemory.base(m: std.mem.OwnedMemory) -> u64 { m.base }
+pub fn std.mem.OwnedMemory.bytes(m: std.mem.OwnedMemory) -> u64 { m.bytes }
+
+priv fn mem_slice_u8(mut owner: std.mem.OwnedMemory, addr: u64, len: u64) -> [u8] from { owner } = @intrinsic("rt_slice_mut_from_parts")
+priv fn mem_slice_i32(mut owner: std.mem.OwnedMemory, addr: u64, len: u64) -> [i32] from { owner } = @intrinsic("rt_slice_mut_from_parts")
+priv fn mem_slice_u32(mut owner: std.mem.OwnedMemory, addr: u64, len: u64) -> [u32] from { owner } = @intrinsic("rt_slice_mut_from_parts")
+
+/// A writable byte slice over the whole owned range, mutably borrowed from `m`.
+pub fn std.mem.OwnedMemory.u8_slice(mut m: std.mem.OwnedMemory) -> [u8] from { m } {
+    mem_slice_u8(mut m, m.base, m.bytes)
+}
+
+/// A writable `i32` slice over the whole owned range, mutably borrowed from `m`.
+pub fn std.mem.OwnedMemory.i32_slice(mut m: std.mem.OwnedMemory) -> [i32] from { m }
+    requires m.base % 4u64 == 0u64 && m.bytes % 4u64 == 0u64
+{
+    mem_slice_i32(mut m, m.base, m.bytes / 4u64)
+}
+
+/// A writable `u32` slice over the whole owned range, mutably borrowed from `m`.
+pub fn std.mem.OwnedMemory.u32_slice(mut m: std.mem.OwnedMemory) -> [u32] from { m }
+    requires m.base % 4u64 == 0u64 && m.bytes % 4u64 == 0u64
+{
+    mem_slice_u32(mut m, m.base, m.bytes / 4u64)
+}

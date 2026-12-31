@@ -510,3 +510,45 @@ test "volatile_zero_slice is pure in const evaluation and wipes all scalar types
     for i in 0..2u64 { assert std.f16.to_f32(h16[i]).to_bits() == 0u32 }
     for i in 0..3u64 { assert h32[i].to_bits() == 0u32 && h64[i].to_bits() == 0u64 && !flags[i] }
 }
+test "root-vouched memory map validates ranges and opens owned handles under capability" {
+    let m = std.mem.MemoryMap.empty()
+    assert std.mem.MemoryMap.add(mut m, 0x1000u64, 0x2000u64)
+    assert std.mem.MemoryMap.add(mut m, 0x4000u64, 0x1000u64)
+    assert !std.mem.MemoryMap.add(mut m, 0x2000u64, 0x100u64)
+    assert !std.mem.MemoryMap.add(mut m, 0x5000u64, 0u64)
+    assert !std.mem.MemoryMap.add(mut m, 0xFFFF_FFFF_FFFF_FF00u64, 0x200u64)
+    assert std.mem.MemoryMap.count(m) == 2u64
+    assert std.mem.MemoryMap.contains(m, 0x1000u64, 0x2000u64, 64u64)
+    assert std.mem.MemoryMap.contains(m, 0x1100u64, 0x100u64, 16u64)
+    assert !std.mem.MemoryMap.contains(m, 0x2000u64, 0x1001u64, 1u64)
+    assert !std.mem.MemoryMap.contains(m, 0x1004u64, 16u64, 8u64)
+    assert !std.mem.MemoryMap.contains(m, 0x1000u64, 0u64, 1u64)
+    provide { std.mem.AddressedMemory.Regions(m) } {
+        assert std.mem.AddressedMemory.contains(0x1000u64, 0x2000u64, 64u64)
+        assert !std.mem.AddressedMemory.contains(0x3000u64, 0x10u64, 1u64)
+        let Some(owned) = std.mem.OwnedMemory.open(0x1100u64, 0x200u64, 16u64) else { assert false; return }
+        assert std.mem.OwnedMemory.base(owned) == 0x1100u64
+        assert std.mem.OwnedMemory.bytes(owned) == 0x200u64
+        assert std.mem.OwnedMemory.open(0x1108u64, 0x100u64, 16u64) is .None
+        assert std.mem.OwnedMemory.open(0x4200u64, 0x200u64, 16u64) is .Some(_)
+        assert std.mem.OwnedMemory.open(0x5000u64, 0x10u64, 8u64) is .None
+    }
+    let cell = std.sync.Atomic.new<u32>(7u32)
+    let addr = std.rt.atomic_addr(cell)
+    let live = std.mem.MemoryMap.empty()
+    assert std.mem.MemoryMap.add(mut live, addr, 4u64)
+    provide { std.mem.AddressedMemory.Regions(live) } {
+        let owned = match std.mem.OwnedMemory.open(addr, 4u64, 4u64) {
+            .Some(value) => value,
+            .None => { assert false; return },
+        }
+        let bytes = owned.u8_slice()
+        assert bytes[0] == 7u8
+        let words = owned.u32_slice()
+        words[0] = 42u32
+        assert std.rt.atomic_load_at<u32>(addr, std.sync.Ordering.Relaxed) == 42u32
+        let signed = owned.i32_slice()
+        signed[0] = -5i32
+        assert std.rt.atomic_load_at<u32>(addr, std.sync.Ordering.Relaxed) == 0xFFFF_FFFBu32
+    }
+}

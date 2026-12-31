@@ -35,7 +35,7 @@ pub enum Slot { AnyView, AnyMut, AnyMove, Absent, Unit, Text, Byte, Word, Index,
 /// row's own element `T` (including linear `T: ?Discard`). `WrapperOrText` is a struct or `str`,
 /// accepted by `atomic_addr` so runtime helpers can address a `str` slot directly in place.
 @derive(Copy)
-pub enum Want { Unit, Bool, Index, Word { bits: u8 }, IWord { bits: u8 }, Float { bits: u8 }, Num, Int, Uint, Lanes, Scalar, Sized, Text, Bytes, ByteText, ByteSlice, SliceText, ByteBuf, Buf, Slice, PlainSlice, PlacedSlice, Elem, Array, Simd, SimdMask, MaskBits, Parts, Cell, Atom, AtomFlag, Lent, Wrapper, WrapperOrText, Inner, Order, TargetOsEnum, Placed, CellValue, Nanos, Coordinator, SimdAny, ResultUnitT, SlicePair }
+pub enum Want { Unit, Bool, Index, Word { bits: u8 }, IWord { bits: u8 }, Float { bits: u8 }, Num, Int, Uint, Lanes, Scalar, Sized, Text, Bytes, ByteText, ByteSlice, SliceText, ByteBuf, Buf, Slice, PlainSlice, PlacedSlice, Elem, Array, Simd, SimdMask, MaskBits, Parts, Cell, Atom, AtomFlag, Lent, Wrapper, WrapperOrText, Inner, Order, TargetOsEnum, Placed, CellValue, Nanos, Coordinator, SimdAny, ResultUnitT, SlicePair, Fn }
 
 
 /// One registry row, named by the id its Core op text writes: `blood.Name` prints the variant
@@ -286,6 +286,23 @@ pub enum IntrinsicId {
     /// `linear_not_consumed` when the substituted buffer type is still linear. Appended after
     /// `SimdBitcast` so existing `IntrinsicId` wire ordinals stay unchanged.
     BufDropFromDiscard,
+    /// Target interrupt mask save/restore, core identity, special registers, task context switch,
+    /// and halt. Declarations live in `std.target`; lowering is target-owned and traps on other targets.
+    RtSliceMutFromParts,
+    TargetIrqSave,
+    TargetIrqRestore,
+    TargetCoreId,
+    TargetSpecialRead,
+    TargetSpecialWrite,
+    TargetContextSwitch,
+    TargetContextPrepare,
+    TargetHalt,
+    TargetFnAddr,
+    TargetPortRootAddr,
+    TargetTaskTrampolineAddr,
+    TargetRootSlice,
+    TargetSyscall,
+    TargetStartCore1,
 }
 
 pub struct Row {
@@ -478,6 +495,7 @@ priv const ROW_BUFFER_COPIES: Row = Row { id: IntrinsicId.BufferCopies, total: t
 priv const ROW_STEPS: Row = Row { id: IntrinsicId.Steps, total: true, deterministic: false, result: Slot.Absent, args: [], types: [], ret: Want.Index }
 priv const ROW_VOLATILE_ZERO_BYTES: Row = Row { id: IntrinsicId.VolatileZeroBytes, total: true, deterministic: true, result: Slot.Unit, args: [Slot.BufWrite], writes_elements: true, types: [Want.ByteSlice], ret: Want.Unit }
 priv const ROW_RT_SLICE_FROM_PARTS: Row = Row { id: IntrinsicId.RtSliceFromParts, total: true, deterministic: false, worker_sync: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], views_first: true, caps: blood.Cap.Unsafe.bit(), types: [Want.Wrapper, Want.Index, Want.Index], ret: Want.PlainSlice }
+priv const ROW_RT_SLICE_MUT_FROM_PARTS: Row = Row { id: IntrinsicId.RtSliceMutFromParts, total: true, deterministic: false, worker_sync: true, result: Slot.Absent, args: [Slot.AnyMut, Slot.AnyView, Slot.AnyView], views_first: true, caps: blood.Cap.Unsafe.bit(), types: [Want.Wrapper, Want.Index, Want.Index], ret: Want.Slice }
 priv const ROW_SIMD_LOAD: Row = Row { id: IntrinsicId.SimdLoad, total: false, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], transient: true, types: [Want.ByteSlice, Want.Index], ret: Want.Simd }
 priv const ROW_SIMD_LOAD_SLICE: Row = Row { id: IntrinsicId.SimdLoadSlice, total: false, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], transient: true, types: [Want.Slice, Want.Index], ret: Want.Simd }
 priv const ROW_SIMD_STORE: Row = Row { id: IntrinsicId.SimdStore, total: false, deterministic: true, result: Slot.Unit, args: [Slot.AnyView, Slot.BufWrite, Slot.AnyView], writes_elements: true, transient: true, types: [Want.Simd, Want.ByteSlice, Want.Index], ret: Want.Unit }
@@ -576,7 +594,22 @@ priv const ROW_SIMD_FROM_BITMASK: Row = Row { id: .SimdFromBitmask, total: true,
 priv const ROW_SIMD_BITCAST: Row = Row { id: .SimdBitcast, total: true, deterministic: true, result: .Absent, args: [.AnyView], types: [.SimdAny], ret: .SimdAny }
 priv const ROW_BUF_DROP_FROM_DISCARD: Row = Row { id: .BufDropFromDiscard, ..ROW_BUF_DROP_FROM }
 
-pub const ROWS: [Row; 182] = [
+priv const ROW_TARGET_IRQ_SAVE: Row = Row { id: .TargetIrqSave, total: true, deterministic: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: Want.Word { bits: 32 } }
+priv const ROW_TARGET_IRQ_RESTORE: Row = Row { id: .TargetIrqRestore, total: true, deterministic: false, result: .Absent, args: [.AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Word { bits: 32 }], ret: Want.Unit }
+priv const ROW_TARGET_CORE_ID: Row = Row { id: .TargetCoreId, total: true, deterministic: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: Want.Word { bits: 32 } }
+priv const ROW_TARGET_SPECIAL_READ: Row = Row { id: .TargetSpecialRead, total: true, deterministic: false, result: .Absent, args: [.AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Word { bits: 32 }], ret: Want.Word { bits: 32 } }
+priv const ROW_TARGET_SPECIAL_WRITE: Row = Row { id: .TargetSpecialWrite, total: true, deterministic: false, result: .Absent, args: [.AnyView, .AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Word { bits: 32 }, Want.Word { bits: 32 }], ret: Want.Unit }
+priv const ROW_TARGET_CONTEXT_SWITCH: Row = Row { id: .TargetContextSwitch, total: true, deterministic: false, result: .Absent, args: [.AnyView, .AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Word { bits: 32 }, Want.Word { bits: 32 }], ret: Want.Unit }
+priv const ROW_TARGET_CONTEXT_PREPARE: Row = Row { id: .TargetContextPrepare, total: true, deterministic: false, result: .Absent, args: [.AnyView, .AnyView, .AnyView, .AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Word { bits: 32 }, Want.Word { bits: 32 }, Want.Word { bits: 32 }, Want.Word { bits: 32 }], ret: Want.Word { bits: 32 } }
+priv const ROW_TARGET_HALT: Row = Row { id: .TargetHalt, total: true, deterministic: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: Want.Unit }
+priv const ROW_TARGET_FN_ADDR: Row = Row { id: .TargetFnAddr, total: true, deterministic: false, result: .Absent, args: [.AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Fn], ret: Want.Word { bits: 32 } }
+priv const ROW_TARGET_PORT_ROOT_ADDR: Row = Row { id: .TargetPortRootAddr, total: true, deterministic: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: Want.Index }
+priv const ROW_TARGET_TASK_TRAMPOLINE_ADDR: Row = Row { id: .TargetTaskTrampolineAddr, total: true, deterministic: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: Want.Word { bits: 32 } }
+priv const ROW_TARGET_ROOT_SLICE: Row = Row { id: .TargetRootSlice, total: true, deterministic: false, result: .Absent, args: [.AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Index], ret: Want.PlacedSlice }
+priv const ROW_TARGET_SYSCALL: Row = Row { id: .TargetSyscall, total: true, deterministic: false, result: .Absent, args: [], caps: blood.Cap.Unsafe.bit(), types: [], ret: Want.Unit }
+priv const ROW_TARGET_START_CORE1: Row = Row { id: .TargetStartCore1, total: true, deterministic: false, result: .Absent, args: [.AnyView], caps: blood.Cap.Unsafe.bit(), types: [Want.Word { bits: 32 }], ret: Want.Word { bits: 32 } }
+
+pub const ROWS: [Row; 197] = [
     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,
@@ -617,6 +650,11 @@ pub const ROWS: [Row; 182] = [
     ROW_SIMD_FROM_BITMASK,
     ROW_SIMD_BITCAST,
     ROW_BUF_DROP_FROM_DISCARD,
+    ROW_RT_SLICE_MUT_FROM_PARTS,
+    ROW_TARGET_IRQ_SAVE, ROW_TARGET_IRQ_RESTORE, ROW_TARGET_CORE_ID, ROW_TARGET_SPECIAL_READ,
+    ROW_TARGET_SPECIAL_WRITE, ROW_TARGET_CONTEXT_SWITCH, ROW_TARGET_CONTEXT_PREPARE, ROW_TARGET_HALT,
+    ROW_TARGET_FN_ADDR, ROW_TARGET_PORT_ROOT_ADDR, ROW_TARGET_TASK_TRAMPOLINE_ADDR, ROW_TARGET_ROOT_SLICE,
+    ROW_TARGET_SYSCALL, ROW_TARGET_START_CORE1,
 ]
 
 /// Packed copy metadata word per intrinsic row, derived at compile time from `ROWS` so
@@ -634,11 +672,11 @@ priv const META_TOTAL: u64 = 1 << 8
 priv const META_DETERMINISTIC: u64 = 1 << 9
 priv const META_TARGET_ABI: u64 = 1 << 10
 
-priv const ROW_META: [u64; 182] = {
-    let out: [u64; 182] = [0; 182]
+priv const ROW_META: [u64; 197] = {
+    let out: [u64; 197] = [0; 197]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
-    for k in 0..182 {
+    for k in 0..197 {
         let r = rows[k]
         let argc = r.args.len()
         let _ = out[if argc <= 10 { 0 } else { out.len }]
@@ -668,8 +706,8 @@ priv const ROW_META: [u64; 182] = {
 
 /// Pure copy 1-byte ordinal-to-id table derived at compile time from `ROWS`, so `from_ordinal`
 /// reads `.rodata` directly without copying or retaining the non-copy `ROWS` array.
-priv const ROW_IDS: [IntrinsicId; 182] = {
-    let out: [IntrinsicId; 182] = [.SizeOf; 182]
+priv const ROW_IDS: [IntrinsicId; 197] = {
+    let out: [IntrinsicId; 197] = [.SizeOf; 197]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
     for k in 0..out.len {
@@ -727,7 +765,7 @@ pub fn row_at(id: IntrinsicId) -> Row {
         IntrinsicId.WallNs => ROW_WALL_NS, IntrinsicId.WrappingAdd => ROW_WRAPPING_ADD, IntrinsicId.WrappingMul => ROW_WRAPPING_MUL,
         IntrinsicId.WrappingSub => ROW_WRAPPING_SUB, IntrinsicId.SiteHere => ROW_SITE_HERE, IntrinsicId.BufTake => ROW_BUF_TAKE,
         IntrinsicId.BufDropFrom => ROW_BUF_DROP_FROM, IntrinsicId.HeapBytes => ROW_HEAP_BYTES, IntrinsicId.BufferCopies => ROW_BUFFER_COPIES,
-        IntrinsicId.Steps => ROW_STEPS, IntrinsicId.VolatileZeroBytes => ROW_VOLATILE_ZERO_BYTES, IntrinsicId.RtSliceFromParts => ROW_RT_SLICE_FROM_PARTS,
+        IntrinsicId.Steps => ROW_STEPS, IntrinsicId.VolatileZeroBytes => ROW_VOLATILE_ZERO_BYTES, IntrinsicId.RtSliceFromParts => ROW_RT_SLICE_FROM_PARTS, IntrinsicId.RtSliceMutFromParts => ROW_RT_SLICE_MUT_FROM_PARTS,
         IntrinsicId.SimdLoad => ROW_SIMD_LOAD, IntrinsicId.SimdLoadSlice => ROW_SIMD_LOAD_SLICE, IntrinsicId.SimdStore => ROW_SIMD_STORE,
         IntrinsicId.SimdMovemask => ROW_SIMD_MOVEMASK, IntrinsicId.SimdSelect => ROW_SIMD_SELECT, IntrinsicId.SimdSwizzle => ROW_SIMD_SWIZZLE,
         IntrinsicId.SimdAlignr => ROW_SIMD_ALIGNR, IntrinsicId.SimdFma => ROW_SIMD_FMA, IntrinsicId.SimdSatAdd => ROW_SIMD_SAT_ADD,
@@ -766,6 +804,12 @@ pub fn row_at(id: IntrinsicId) -> Row {
         .SimdFromBitmask => ROW_SIMD_FROM_BITMASK,
         .SimdBitcast => ROW_SIMD_BITCAST,
         .BufDropFromDiscard => ROW_BUF_DROP_FROM_DISCARD,
+        .TargetIrqSave => ROW_TARGET_IRQ_SAVE, .TargetIrqRestore => ROW_TARGET_IRQ_RESTORE,
+        .TargetCoreId => ROW_TARGET_CORE_ID, .TargetSpecialRead => ROW_TARGET_SPECIAL_READ,
+        .TargetSpecialWrite => ROW_TARGET_SPECIAL_WRITE, .TargetContextSwitch => ROW_TARGET_CONTEXT_SWITCH,
+        .TargetContextPrepare => ROW_TARGET_CONTEXT_PREPARE, .TargetHalt => ROW_TARGET_HALT,
+        .TargetFnAddr => ROW_TARGET_FN_ADDR, .TargetPortRootAddr => ROW_TARGET_PORT_ROOT_ADDR,
+        .TargetTaskTrampolineAddr => ROW_TARGET_TASK_TRAMPOLINE_ADDR, .TargetRootSlice => ROW_TARGET_ROOT_SLICE, .TargetSyscall => ROW_TARGET_SYSCALL, .TargetStartCore1 => ROW_TARGET_START_CORE1,
     }
 }
 
@@ -865,6 +909,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             "load_u64_le" => Option.Some(IntrinsicId.LoadU64Le), "rotate_left" => Option.Some(IntrinsicId.RotateLeft),
             "rt_load_u64" => Option.Some(IntrinsicId.RtLoadU64), "rt_store_u8" => Option.Some(IntrinsicId.RtStoreU8), "simd_alignr" => Option.Some(IntrinsicId.SimdAlignr), "simd_select" => Option.Some(IntrinsicId.SimdSelect),
             "rt_tls_addr" => Option.Some(IntrinsicId.RtTlsAddr), "current_tid" => Option.Some(IntrinsicId.CurrentTid), "expand_bits" => .Some(.ExpandBits),
+            "target_halt" => Option.Some(IntrinsicId.TargetHalt),
             _ => Option.None
         },
         12 => match text {
@@ -897,12 +942,14 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             "atomic_load_at" => Option.Some(IntrinsicId.AtomicLoadAt), "atomic_swap_at" => Option.Some(IntrinsicId.AtomicSwapAt),
             "buf_copy_bytes" => Option.Some(IntrinsicId.BufCopyBytes), "rt_bind_borrow" => Option.Some(IntrinsicId.RtBindBorrow), "str_slice_copy" => Option.Some(IntrinsicId.StrSliceCopy),
             "crc32c_raw_u64" => .Some(.Crc32cRawU64), "target_os_enum" => Option.Some(IntrinsicId.TargetOsEnum), "trailing_zeros" => Option.Some(IntrinsicId.TrailingZeros),
+            "target_core_id" => Option.Some(IntrinsicId.TargetCoreId), "target_fn_addr" => Option.Some(IntrinsicId.TargetFnAddr), "target_syscall" => Option.Some(IntrinsicId.TargetSyscall),
             _ => Option.None
         },
         15 => match text {
             "atomic_fetch_or" => Option.Some(IntrinsicId.AtomicFetchOr), "atomic_store_at" => Option.Some(IntrinsicId.AtomicStoreAt),
             "rt_free_guarded" => Option.Some(IntrinsicId.RtFreeGuarded), "rt_slice_mut_at" => Option.Some(IntrinsicId.RtSliceMutAt),
             "fork_read_token" => .Some(.ForkReadToken),
+            "target_irq_save" => Option.Some(IntrinsicId.TargetIrqSave),
             "simd_from_array" => Option.Some(IntrinsicId.SimdFromArray), "simd_load_slice" => Option.Some(IntrinsicId.SimdLoadSlice), "simd_reduce_add" => Option.Some(IntrinsicId.SimdReduceAdd),
             _ => Option.None
         },
@@ -917,11 +964,13 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             "atomic_into_inner" => Option.Some(IntrinsicId.AtomicIntoInner), "crc32_ieee_update" => Option.Some(IntrinsicId.Crc32IeeeUpdate), "rt_atomic_add_i64" => Option.Some(IntrinsicId.RtAtomicAddI64),
             "rt_str_from_parts" => Option.Some(IntrinsicId.RtStrFromParts), "rt_buf_from_parts" => Option.Some(IntrinsicId.RtBufFromParts),
             "simd_from_bitmask" => .Some(.SimdFromBitmask),
+            "target_root_slice" => Option.Some(IntrinsicId.TargetRootSlice),
             "volatile_store_at" => .Some(.VolatileStoreAt),
             _ => Option.None
         },
         18 => match text {
             "atomic_fetch_or_at" => Option.Some(IntrinsicId.AtomicFetchOrAt), "rt_atomic_load_u64" => Option.Some(IntrinsicId.RtAtomicLoadU64),
+            "target_irq_restore" => Option.Some(IntrinsicId.TargetIrqRestore), "target_start_core1" => Option.Some(IntrinsicId.TargetStartCore1),
             "slice_split_at_mut" => Option.Some(IntrinsicId.SliceSplitAtMut),
             _ => Option.None
         },
@@ -929,24 +978,29 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             "atomic_fetch_add_at" => Option.Some(IntrinsicId.AtomicFetchAddAt), "atomic_fetch_and_at" => Option.Some(IntrinsicId.AtomicFetchAndAt),
             "atomic_fetch_sub_at" => Option.Some(IntrinsicId.AtomicFetchSubAt), "rt_atomic_store_u64" => Option.Some(IntrinsicId.RtAtomicStoreU64),
             "rt_slice_from_parts" => Option.Some(IntrinsicId.RtSliceFromParts), "volatile_zero_bytes" => Option.Some(IntrinsicId.VolatileZeroBytes), "volatile_zero_slice" => Option.Some(IntrinsicId.VolatileZeroSlice),
+            "target_special_read" => Option.Some(IntrinsicId.TargetSpecialRead),
             "buf_push_within_cap" => Option.Some(IntrinsicId.BufPushWithinCap),
             _ => Option.None
         },
         20 => match text {
             "crypto_sha256_blocks" => Option.Some(IntrinsicId.CryptoSha256Blocks),
+            "target_special_write" => Option.Some(IntrinsicId.TargetSpecialWrite),
             _ => Option.None
         },
         21 => match text {
             "buf_drop_from_discard" => .Some(.BufDropFromDiscard),
-            _ => .None
+            "target_context_switch" => Option.Some(IntrinsicId.TargetContextSwitch),
+            "target_port_root_addr" => Option.Some(IntrinsicId.TargetPortRootAddr),
+            _ => Option.None
         },
         23 => match text {
-            "atomic_compare_exchange" => Option.Some(IntrinsicId.AtomicCompareExchange), "try_crypto_ghash_blocks" => Option.Some(IntrinsicId.TryCryptoGhashBlocks),
+            "atomic_compare_exchange" => Option.Some(IntrinsicId.AtomicCompareExchange), "try_crypto_ghash_blocks" => Option.Some(IntrinsicId.TryCryptoGhashBlocks), "rt_slice_mut_from_parts" => Option.Some(IntrinsicId.RtSliceMutFromParts),
             "str_from_utf8_unchecked" => Option.Some(IntrinsicId.StrFromUtf8Unchecked),
             _ => Option.None
         },
         22 => match text {
             "buf_into_str_unchecked" => Option.Some(IntrinsicId.BufIntoStrUnchecked), "try_crypto_aes_ctr_xor" => Option.Some(IntrinsicId.TryCryptoAesCtrXor), "try_crypto_sha1_blocks" => Option.Some(IntrinsicId.TryCryptoSha1Blocks),
+            "target_context_prepare" => Option.Some(IntrinsicId.TargetContextPrepare),
             _ => Option.None
         },
         24 => match text {
@@ -955,6 +1009,10 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
         },
         26 => match text {
             "atomic_compare_exchange_at" => Option.Some(IntrinsicId.AtomicCompareExchangeAt),
+            _ => Option.None
+        },
+        27 => match text {
+            "target_task_trampoline_addr" => Option.Some(IntrinsicId.TargetTaskTrampolineAddr),
             _ => Option.None
         },
         _ => Option.None

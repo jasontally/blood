@@ -12,6 +12,10 @@
 /// borrowing it by reference. Use a null handle for a nullable C field: Blood's
 /// tagged `Option` cannot cross inside a C record.
 ///
+/// Memory owned outside Blood.
+///
+/// `ForeignBuf` is a linear owner token over a C-owned buffer; `from_mut_ptr` and
+/// `from_const_ptr` check null/range/alignment, and their slice views require `std.Unsafe`.
 /// Reading, writing, stepping and minting one from an address (`read`, `write`, `add`,
 /// `byte_add`, `from_raw`) need `needs { std.Unsafe }`: Blood cannot check that the address is live, aligned
 /// or holds a `T`. Only std, the compiler and a local package that declares
@@ -82,6 +86,53 @@ pub fn MutPtr.byte_add<T>(p: MutPtr<T>, n: u64) -> MutPtr<T> needs { std.Unsafe 
 pub fn Ptr.read_at<T: std.Copy>(p: Ptr<T>, i: u64) -> T needs { std.Unsafe } { p.add(i).read() }
 pub fn MutPtr.read_at<T: std.Copy>(p: MutPtr<T>, i: u64) -> T needs { std.Unsafe } { p.add(i).read() }
 pub fn MutPtr.write_at<T: std.Copy>(p: MutPtr<T>, i: u64, move value: T) needs { std.Unsafe } { p.add(i).write(move value) }
+
+/// A linear owner token for a buffer allocated and owned by C (for example an
+/// embedded framebuffer or DMA buffer). It does not free memory on `close`;
+/// the C owner must keep it live and unaliased while any slice from it is used,
+/// and the caller must not hold two live slices over the same buffer.
+pub linear struct ForeignBuf {
+    priv addr: u64,
+    priv bytes: u64,
+    priv writable: bool,
+}
+
+priv fn ffi_foreign_bytes_u8(owner: ForeignBuf, addr: u64, len: u64) -> [u8] = @intrinsic("rt_slice_from_parts")
+priv fn ffi_foreign_slice_u8(mut owner: ForeignBuf, addr: u64, len: u64) -> [u8] from { owner } = @intrinsic("rt_slice_mut_from_parts")
+priv fn ffi_foreign_slice_i32(mut owner: ForeignBuf, addr: u64, len: u64) -> [i32] from { owner } = @intrinsic("rt_slice_mut_from_parts")
+priv fn ffi_foreign_slice_u32(mut owner: ForeignBuf, addr: u64, len: u64) -> [u32] from { owner } = @intrinsic("rt_slice_mut_from_parts")
+
+/// Wraps `len` elements of C-owned memory at `p`; `from_const_ptr` is for
+/// read-only memory and `from_mut_ptr` for writable memory. Null with a
+/// non-zero length and misaligned addresses trap.
+pub fn ForeignBuf.from_const_ptr<T>(p: Ptr<T>, len: u64) -> ForeignBuf needs { std.Unsafe } {
+    assert len == 0u64 || p.raw() % std.mem.align_of<T>() == 0u64
+    let _ = if len > 0u64 { ffi_ptr_nonnull(p.raw()); ffi_ptr_step(p.raw(), len, std.mem.size_of<T>()) } else { 0u64 }
+    ForeignBuf { addr: p.raw(), bytes: len * std.mem.size_of<T>(), writable: false }
+}
+
+pub fn ForeignBuf.from_mut_ptr<T>(p: MutPtr<T>, len: u64) -> ForeignBuf needs { std.Unsafe } {
+    assert len == 0u64 || p.raw() % std.mem.align_of<T>() == 0u64
+    let _ = if len > 0u64 { ffi_ptr_nonnull(p.raw()); ffi_ptr_step(p.raw(), len, std.mem.size_of<T>()) } else { 0u64 }
+    ForeignBuf { addr: p.raw(), bytes: len * std.mem.size_of<T>(), writable: true }
+}
+
+/// A read-only byte slice over the buffer, valid for writable or const owners.
+pub fn ForeignBuf.bytes(b: ForeignBuf) -> [u8] from { b } needs { std.Unsafe } { ffi_foreign_bytes_u8(b, b.addr, b.bytes) }
+
+/// A writable byte slice. Traps unless this buffer was created with `from_mut_ptr`.
+pub fn ForeignBuf.slice_u8(mut b: ForeignBuf) -> [u8] from { b } needs { std.Unsafe } requires b.writable { ffi_foreign_slice_u8(mut b, b.addr, b.bytes) }
+
+/// A writable `u32` slice; traps unless the owner is writable and `bytes` is a multiple of 4.
+pub fn ForeignBuf.slice_u32(mut b: ForeignBuf) -> [u32] from { b } needs { std.Unsafe } requires b.writable && b.bytes % 4u64 == 0u64 { ffi_foreign_slice_u32(mut b, b.addr, b.bytes / 4u64) }
+
+/// A writable `i32` slice; traps unless the owner is writable and `bytes` is a multiple of 4.
+pub fn ForeignBuf.slice_i32(mut b: ForeignBuf) -> [i32] from { b } needs { std.Unsafe } requires b.writable && b.bytes % 4u64 == 0u64 { ffi_foreign_slice_i32(mut b, b.addr, b.bytes / 4u64) }
+
+/// Consumes the owner token without freeing the C memory.
+pub fn ForeignBuf.close(move b: ForeignBuf) {
+    match b { ForeignBuf { addr: _, bytes: _ } => () }
+}
 
 priv fn ffi_ptr_nonnull(addr: u64) requires addr != 0u64 {}
 

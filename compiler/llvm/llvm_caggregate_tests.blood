@@ -78,7 +78,7 @@ priv fn ca_class(m: BirModule, abi: CAbi, def: u32, ptr: PtrWidth) -> str {
     let memo: EmitMemo = emit_memo_at(m, ptr)
     try {
         let a = c_aggregate_abi_with(m, mut memo, abi, def, AapcsHfa.Allow, AapcsAlign.Declared)?
-        let pass = match a.pass { CPass.Hfa => "hfa", CPass.Word => "word", CPass.Pair => "pair", CPass.Wide => "wide", CPass.Eightbytes => "eightbytes", CPass.Scalar => "scalar", CPass.Memory => "memory", CPass.ByVal => "byval", CPass.ZeroSized => "zero" }
+        let pass = match a.pass { CPass.Hfa => "hfa", CPass.Word => "word", CPass.Pair => "pair", CPass.Wide => "wide", CPass.Eightbytes => "eightbytes", CPass.Scalar => "scalar", CPass.Array => "array", CPass.Memory => "memory", CPass.ByVal => "byval", CPass.ZeroSized => "zero" }
         "$pass ${a.ty} | ${a.ret} | ${a.arg}"
     } catch { BodyGap { reason } => reason }
 }
@@ -1412,4 +1412,31 @@ test "SysV64 high INTEGER eightbyte matches Clang GetINTEGERTypeAtOffset for two
         assert out.stdout.contains("{ i64, i32 } @fg(i64")
         std.os.remove_all(dir)?
     }
+}
+
+test "Xtensa ESP32-S3 classifies scalar words and C aggregates like Espressif Clang" {
+    let m = ca_module()
+    let shapes = ca_shapes(mut m)
+    assert c_abi(LlvmTarget.Esp32s3) is CAbi.Xtensa
+    assert c_abi_ptr(CAbi.Xtensa) is PtrWidth.B32 && c_abi_name(CAbi.Xtensa) == "Xtensa"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "S1"), PtrWidth.B32) == "scalar i32 | i32 | i32"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "S2"), PtrWidth.B32) == "scalar i32 | i32 | i32"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "S4"), PtrWidth.B32) == "scalar i32 | i32 | i32"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "S8"), PtrWidth.B32) == "array [2 x i32] | [2 x i32] | [2 x i32]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "S12"), PtrWidth.B32) == "array [3 x i32] | [3 x i32] | [3 x i32]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "S16"), PtrWidth.B32) == "array [4 x i32] | [4 x i32] | [4 x i32]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "Big24"), PtrWidth.B32) == "array [3 x i64] | [3 x i64] | [3 x i64]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "F2"), PtrWidth.B32) == "array [2 x i32] | [2 x i32] | [2 x i32]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "Hfa3"), PtrWidth.B32) == "array [3 x i64] | [3 x i64] | [3 x i64]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "QuadF32"), PtrWidth.B32) == "array [4 x i32] | [4 x i32] | [4 x i32]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "Mixed16"), PtrWidth.B32) == "array [2 x i64] | [2 x i64] | [2 x i64]"
+    assert ca_class(m, CAbi.Xtensa, ca_def(shapes, "Small"), PtrWidth.B32) == "array [2 x i32] | [2 x i32] | [2 x i32]"
+    let memo = emit_memo_at(m, PtrWidth.B32)
+    assert c_aggregate(m, mut memo, LlvmTarget.Esp32s3, ca_def(shapes, "S16"))?.pass is CPass.Array
+    assert c_aggregate(m, mut memo, LlvmTarget.Esp32s3, ca_def(shapes, "Big24"))?.pass is CPass.Memory
+    assert c_aggregate(m, mut memo, LlvmTarget.Esp32s3, ca_def(shapes, "Hfa3"))?.pass is CPass.Memory
+    assert c_aggregate_param(m, mut memo, LlvmTarget.Esp32s3, ca_def(shapes, "Big24"), AapcsHfa.Allow)?.pass is CPass.Array
+    assert c_target_int_bits(LlvmTarget.Esp32s3, CTargetIntKind.Long) == 32u64
+    assert c_target_int_bits(LlvmTarget.Esp32s3, CTargetIntKind.Size) == 32u64
+    assert c_target_int_bits(LlvmTarget.Esp32s3, CTargetIntKind.Off) == 64u64
 }

@@ -422,7 +422,7 @@ priv fn v_intrinsic_view_plan(
         }
         .Bytes | .ByteBuf | .Buf | .SlicePair | .Lent
         | .Wrapper | .WrapperOrText | .Inner | .Placed | .CellValue
-        | .Coordinator | .ResultUnitT => .None
+        | .Coordinator | .ResultUnitT | .Fn => .None
     }
     let .Some((depth, dst)) = target else { return .Keep }
     if !view_unview_allowed(env, mut s, dst, at)? {

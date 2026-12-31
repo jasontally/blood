@@ -1037,3 +1037,25 @@ test "codec function: intrinsic_name_ok enforces ASCII identifier and fn_may_hav
     let tf = encode(fn_ext_def(false, compiler.TARGET_FEATURE_AVX512_V4, .Default))?
     assert !fn_may_have_trailer(tf.view_of())
 }
+
+test "codec function: @section round-trips through the extended tail and rejects empty or invalid names" {
+    let plain_d = fn_unit_def()
+    let plain_bytes = encode(plain_d)?
+    let sec_d = fn_unit_def()
+    sec_d.kind = match sec_d.kind {
+        blood.DefKind.Fn { func } => blood.DefKind.Fn { func: blood.DefFn { section: Option<str>.Some { value: ".iram1.text" }, ..func } }
+        other => other
+    }
+    let sec_bytes = encode(sec_d)?
+    assert sec_bytes.len() > plain_bytes.len()
+    let back = decode(sec_bytes.view_of())?
+    assert match back.kind { blood.DefKind.Fn { func } => match func.section { Option.Some { value } => value == ".iram1.text", Option.None => false }, _ => false }
+    assert encode(back)? == sec_bytes
+
+    let bad_d = fn_unit_def()
+    bad_d.kind = match bad_d.kind {
+        blood.DefKind.Fn { func } => blood.DefKind.Fn { func: blood.DefFn { section: Option<str>.Some { value: "bad name" }, ..func } }
+        other => other
+    }
+    assert try { let _ = encode(bad_d)?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
+}

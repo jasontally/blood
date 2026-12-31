@@ -83,11 +83,13 @@ priv fn intr_family(row: blood.intrinsics.IntrinsicId) -> IntrFamily {
         | blood.intrinsics.IntrinsicId.RtStoreU8 | blood.intrinsics.IntrinsicId.RtStrFromParts
         | blood.intrinsics.IntrinsicId.RtStrParts | blood.intrinsics.IntrinsicId.RtTrap
         | blood.intrinsics.IntrinsicId.WakeAllU32 | blood.intrinsics.IntrinsicId.WakeOneU32
-        | blood.intrinsics.IntrinsicId.RtSliceFromParts | blood.intrinsics.IntrinsicId.RtJobParts
+        | blood.intrinsics.IntrinsicId.RtSliceFromParts | blood.intrinsics.IntrinsicId.RtSliceMutFromParts | blood.intrinsics.IntrinsicId.RtJobParts
         | blood.intrinsics.IntrinsicId.RtBufFromParts
         | blood.intrinsics.IntrinsicId.RtSlicePtr | blood.intrinsics.IntrinsicId.RtSliceMutAt | blood.intrinsics.IntrinsicId.RtBindBorrow
         | .VolatileLoadAt | .VolatileStoreAt
-        | .ForkOpen | .ForkSeal | .ForkReadToken | .ForkPublish | .ForkDropBox => .Rt
+        | .TargetIrqSave | .TargetIrqRestore | .TargetCoreId | .TargetSpecialRead | .TargetSpecialWrite
+        | .TargetContextSwitch | .TargetContextPrepare | .TargetHalt | .TargetFnAddr
+        | .TargetPortRootAddr | .TargetTaskTrampolineAddr | .TargetRootSlice | .TargetSyscall | .TargetStartCore1 | .ForkOpen | .ForkSeal | .ForkReadToken | .ForkPublish | .ForkDropBox => .Rt
         blood.intrinsics.IntrinsicId.AtomicAddr | blood.intrinsics.IntrinsicId.AtomicCompareExchange
         | blood.intrinsics.IntrinsicId.AtomicCompareExchangeAt
         | blood.intrinsics.IntrinsicId.AtomicFence | blood.intrinsics.IntrinsicId.AtomicFetchAdd
@@ -746,7 +748,7 @@ priv fn write_rt_intrinsic(ctx: IntrinsicCtx, row: blood.intrinsics.IntrinsicId,
     let origin = ctx.origin
     let dt = ctx.regs[dst.to_u64()]
     let one: compiler.BirOp = match row {
-        blood.intrinsics.IntrinsicId.RtSliceFromParts => {
+        blood.intrinsics.IntrinsicId.RtSliceFromParts | blood.intrinsics.IntrinsicId.RtSliceMutFromParts => {
             let compiler.BirTypeNode.Slice { elem } = ctx.env.module.types[dt.to_u64()] else { fail WriteGap.Shape }
             if !compiler.bir_is_plain_bytes(ctx.env.module, elem) { fail WriteGap.Shape }
             let data = write_arg(ctx.args[1])?; let len = write_arg(ctx.args[2])?
@@ -799,6 +801,23 @@ priv fn write_rt_intrinsic(ctx: IntrinsicCtx, row: blood.intrinsics.IntrinsicId,
             compiler.BirOp.CellLoad { dst, addr: write_arg(ctx.args[0])? }
         }
         blood.intrinsics.IntrinsicId.CellStoreAt => { write_unit_after(compiler.BirOp.CellStore { addr: write_arg(ctx.args[0])?, val: write_arg(ctx.args[1])? }, dst, origin, mut out); return }
+        .TargetIrqSave => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.IrqSave, args: [] }
+        .TargetIrqRestore => { out.push(write_inst(compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.IrqRestore, args: [write_arg(ctx.args[0])?] }, Option.None, origin)); return }
+        .TargetCoreId => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.CoreId, args: [] }
+        .TargetSpecialRead => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.SpecialRead, args: [write_arg(ctx.args[0])?] }
+        .TargetSpecialWrite => { out.push(write_inst(compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.SpecialWrite, args: [write_arg(ctx.args[0])?, write_arg(ctx.args[1])?] }, Option.None, origin)); return }
+        .TargetContextSwitch => { out.push(write_inst(compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.ContextSwitch, args: [write_arg(ctx.args[0])?, write_arg(ctx.args[1])?] }, Option.None, origin)); return }
+        .TargetContextPrepare => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.ContextPrepare, args: [write_arg(ctx.args[0])?, write_arg(ctx.args[1])?, write_arg(ctx.args[2])?, write_arg(ctx.args[3])?] }
+        .TargetFnAddr => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.FnAddr, args: [write_arg(ctx.args[0])?] }
+        .TargetPortRootAddr => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.PortRootAddr, args: [] }
+        .TargetTaskTrampolineAddr => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.TaskTrampolineAddr, args: [] }
+        .TargetRootSlice => {
+            if ctx.type_args.len() != 1 || !ctx.env.type_facts.lendable.contains(blood.Ordinal.index(ctx.type_args[0])) { fail WriteGap.Shape }
+            compiler.BirOp.CellLoad { dst, addr: write_arg(ctx.args[0])? }
+        }
+        .TargetHalt => { out.push(write_inst(compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.Halt, args: [] }, Option.None, origin)); return }
+        .TargetSyscall => { out.push(write_inst(compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.Syscall, args: [] }, Option.None, origin)); return }
+        .TargetStartCore1 => compiler.BirOp.TargetOp { dst, kind: compiler.TargetOpKind.StartCore1, args: [write_arg(ctx.args[0])?] }
         .VolatileLoadAt => .VolatileLoad { dst, addr: write_arg(ctx.args[0])?, width: write_mmio_width(ctx.env.module, dt)? }
         .VolatileStoreAt => {
             let val = write_arg(ctx.args[1])?

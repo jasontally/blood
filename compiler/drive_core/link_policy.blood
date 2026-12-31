@@ -42,6 +42,7 @@ pub struct LinkPlan {
     /// Packed Mach-O `LC_BUILD_VERSION` `XXXX.YY.ZZ` deployment target for macOS LTO staticlib
     /// prelinking when derived from the compile's `CcIdentity` or `MACOSX_DEPLOYMENT_TARGET`.
     pub macos_minos: Option<u32> = .None
+    pub linker_script: Option<str> = Option.None
     pub output_mode: LinkOutputMode = .Default
     pub header: Option<StagedSidecar> = .None
 }
@@ -140,7 +141,8 @@ pub fn link_target_flag(target: Target) -> str {
 pub fn link_effective_target_flag(target: Target) -> str {
     match target.obj_format() {
         compiler.ObjFormat.MachO => "--target=${compiler.apple_link_triple(target.llvm_target())}"
-        compiler.ObjFormat.Coff | compiler.ObjFormat.Elf | compiler.ObjFormat.Wasm => "--target=${target.triple()}"
+        compiler.ObjFormat.Coff | compiler.ObjFormat.Elf | compiler.ObjFormat.Wasm =>
+            if target.is_bare_metal() { "--target=${target.llvm_triple()}" } else { "--target=${target.triple()}" }
     }
 }
 
@@ -2089,6 +2091,17 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
     out.push(safe_arg_path(tmp))
     let flag = link_effective_target_flag(target)
     if flag != "" { out.push(flag) }
+    if target.is_bare_metal() {
+        out.push("-nostdlib")
+        let cpu = target.profile().llvm_cpu()
+        if cpu != "" { out.push("-mcpu=$cpu") }
+        if target.is_xtensa() { out.push("-femulated-tls") }
+        match plan.linker_script {
+            Option.Some(sp) => out.push("-Wl,-T,${safe_arg_path(sp)}"),
+            Option.None => ()
+        }
+        out.push("-Wl,--gc-sections")
+    }
     let relocs = link_emit_relocs_args_for(plan, knobs.emit_relocs)
     let san_args = link_sanitizer_args_for(plan, knobs.sanitizer)
     let keep_syms = link_effective_keep_syms(plan, knobs, false)

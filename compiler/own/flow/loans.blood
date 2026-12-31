@@ -183,6 +183,25 @@ priv fn flow_seed_kind(g: blood.cfg.Cfg, d: BodyDomains, op: blood.cfg.OpId, bin
     if binder == blood.Binder.View && !(!is_slot && steps.len() == 0 && path_handle(d, path) == HandleKind.Mut) { return blood.LoanKind.View }
     kind
 }
+/// Finds the lenderless pinned-cell result loan of `kind` minted for `op`.
+priv fn flow_pinned_loan(loans: LoanTable, op: blood.cfg.OpId, kind: blood.LoanKind) -> Option<blood.cfg.LoanId> {
+    for i in 0..loans.metas.len() {
+        let meta = loans.metas[i]
+        if meta.site == op && meta.role is LoanRole.Result && meta.source is LoanSource.ScopedCell && meta.kind == kind { return Option.Some(blood.Ordinal.of(i)) }
+    }
+    Option.None
+}
+
+/// Ensures a lenderless pinned-cell result loan of `kind` exists for `op`.
+priv fn flow_seed_pinned(mut loans: LoanTable, op: blood.cfg.OpId, kind: blood.LoanKind) {
+    let found = for i in 0..loans.metas.len() {
+        let meta = loans.metas[i]
+        if meta.site == op && meta.role is LoanRole.Result && meta.source is LoanSource.ScopedCell && meta.kind == kind { break true }
+    } else { false }
+    if found { return }
+    let _ = flow_mint(mut loans, Option<blood.cfg.PlaceId>.None, [], kind, op, blood.cfg.Point.AfterOp { op }, LoanSource.ScopedCell { op }, LoanRole.Result)
+}
+
 /// The loan a source may mint on its argument's place. The table is built before any state is
 /// known, so a `Held` source gets one too; `flow_sigma` leaves it unheld (and so never live)
 /// wherever the argument's own lenders can stand for the result.
@@ -681,7 +700,8 @@ priv fn flow_seed_op_direct_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.O
     let arena_make = blood.cfg.op_mints_arena(ctx.g, op)
     // `rt_slice_mut_at`: the `[T]` a scope's owner stored behind a cell, lent `mut` to the worker
     // that reads it, non-escaping and mutually exclusive with other live scoped-cell mints.
-    if op is blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.RtSliceMutAt, .. } {
+    if op is blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.RtSliceMutAt, .. }
+        | blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.TargetRootSlice, .. } {
         let _ = flow_mint(mut loans, Option<blood.cfg.PlaceId>.None, [], blood.LoanKind.Mut, id, blood.cfg.Point.AfterOp { op: id }, LoanSource.ScopedCell { op: id }, LoanRole.Result)
     }
     let static_make = match op {
@@ -706,7 +726,7 @@ priv fn flow_seed_op_direct_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.O
             }
         } else if args.len() > 0 && flow_borrowing_intrinsic(row) {
             if flow_arg_path(ctx.g, ctx.d, args[0]) is Option.Some(path) {
-                let kind = if row is blood.intrinsics.IntrinsicId.BufSliceMut || (row is blood.intrinsics.IntrinsicId.SliceSub && flow_cut_mut(ctx.g, loans, defs, args[0])) { blood.LoanKind.Mut } else { blood.LoanKind.View }
+                let kind = if row is blood.intrinsics.IntrinsicId.BufSliceMut || row is blood.intrinsics.IntrinsicId.RtSliceMutFromParts || (row is blood.intrinsics.IntrinsicId.SliceSub && flow_cut_mut(ctx.g, loans, defs, args[0])) { blood.LoanKind.Mut } else { blood.LoanKind.View }
                 // `Lend` on `Arg.Site` emits `BirOp.LendPlace` (slot address); on `Arg.Temp` it
                 // emits a full-range text subview (`write_lend_intrinsic`), so only `Arg.Site`
                 // takes `flow_slot_source`.
@@ -1064,7 +1084,9 @@ priv fn flow_seed_op_summary_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.
             let kind = if cut_mut { blood.LoanKind.Mut } else { row.kind }
             for sri in 0..row.sources.len() {
                 let src = row.sources[sri]
-                if src is blood.OriginSource.ScopedService {
+                if src is blood.OriginSource.Pinned {
+                    flow_seed_pinned(mut loans, id, kind)
+                } else if src is blood.OriginSource.ScopedService {
                     arena_required = true; arena_kinds.push(kind)
                 } else {
                     let is_slot = if ei == 0 {
@@ -1167,7 +1189,9 @@ priv fn flow_seed_op_summary_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.
         let targets: Vec<blood.TyId> = if row.into_param.to_u64() < args.len() { [sg_arg_ty(ctx.g, args[row.into_param.to_u64()])] } else { [] }
         for sri in 0..row.sources.len() {
             let src = row.sources[sri]
-            if src is blood.OriginSource.ScopedService {
+            if src is blood.OriginSource.Pinned {
+                flow_seed_pinned(mut loans, id, row.kind)
+            } else if src is blood.OriginSource.ScopedService {
                 arena_required = true; arena_kinds.push(row.kind)
             } else if flow_seed_source(
                 ctx, mut esc_memo, mut loans, mut type_borrow_checked, id, args, src, row.kind,
@@ -1311,7 +1335,7 @@ priv fn flow_loans(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, m: ModeRes
                         ctx, oi, dst, args, sig, mut loans, mut type_borrow_checked,
                     )
                     .Intrinsic { dst, row, args, .. }
-                        if !(row is .SliceSplitAtMut | .BufSlice | .BufSliceMut) =>
+                        if !(row is .SliceSplitAtMut | .BufSlice | .BufSliceMut | .RtSliceMutFromParts) =>
                         flow_note_summary_borrow_free(
                             ctx, oi, dst, args, sig, mut loans, mut type_borrow_checked,
                         )

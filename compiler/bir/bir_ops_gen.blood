@@ -243,6 +243,9 @@ pub enum BirOp {
     VolatileStore { @compiler.BirIds(role: "reg", access: "read") addr: u32, @compiler.BirIds(role: "reg", access: "read") val: u32, width: AtomWidth },
     /// Structured fork outcome-box protocol step (verified in `blood.prove`).
     Fork { step: BirForkOp },
+    /// Target-scoped machine primitive (`std.target`): lowering is target-owned and traps on
+    /// targets that do not implement it.
+    TargetOp { @compiler.BirIds(role: "reg", access: "def") dst: u32, kind: TargetOpKind, @compiler.BirIds(role: "reg", access: "read") args: Vec<u32> },
 }
 
 @derive(bind.Pack, compiler.BirIds, Copy)
@@ -359,6 +362,9 @@ pub fn AtomWidth.unsigned_scalar(w: AtomWidth) -> BirScalar {
 }
 @derive(bind.Pack, Copy)
 pub enum ParkOp { Wait, WakeOne, WakeAll }
+/// Target-scoped machine primitives lowered by the target backend; unsupported targets trap.
+@derive(Eq, Hash, bind.Pack, Copy)
+pub enum TargetOpKind { IrqSave, IrqRestore, CoreId, SpecialRead, SpecialWrite, ContextSwitch, ContextPrepare, Halt, FnAddr, PortRootAddr, TaskTrampolineAddr, Syscall, StartCore1 }
 @derive(bind.Pack, Copy)
 pub enum AtomRmwOp { Xchg, Add, Sub, And, Or, Xor }
 @derive(bind.Pack, compiler.BirIds)
@@ -375,7 +381,7 @@ pub fn bir_op_family(op: BirOp) -> BirOpFamily {
         | BirOp.TestCheck | BirOp.TargetLinux | BirOp.SiteHere | BirOp.Call | BirOp.MakeFn | BirOp.MakeStackFn | BirOp.CallFn
         | BirOp.CCall | BirOp.AtomicLoad | BirOp.AtomicStore | BirOp.AtomicRmw | BirOp.AtomicCmpXchg
         | BirOp.AtomicFence | BirOp.AtomicAddr | BirOp.CellLoad | BirOp.CellStore | BirOp.Park
-        | BirOp.Fork
+        | BirOp.Fork | BirOp.TargetOp
         | BirOp.RtAlloc | BirOp.RtFree | BirOp.RtFreeGuarded | BirOp.RtBufFromParts | BirOp.TypeSize | BirOp.RtCellAddr | BirOp.CurrentTid | BirOp.TargetOs => BirOpFamily.Inst,
         BirOp.LaneGet | BirOp.MonotonicNs | BirOp.WallNs | BirOp.PerfCounter | BirOp.HostIo
         | BirOp.RtLoadU8 | BirOp.RtLoadU64 | BirOp.RtStoreU8 | BirOp.RtStoreU64

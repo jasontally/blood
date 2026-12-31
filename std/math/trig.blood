@@ -16,6 +16,7 @@ namespace std;
 /// a zero.
 @overflow(wrap)
 pub fn std.f32.sin(x: f32) -> f32 {
+    if std.os.target_os() == 3u8 { return sin_fast32(x) }
     let ax: u32 = x.to_bits() & 0x7fff_ffffu32
     if ax - 0x3980_0000u32 < 0x0c9c_4000u32 {
         let (k, r): (u32, f64) = reduce_small32(x.to_f64())
@@ -34,6 +35,7 @@ pub fn std.f32.sin(x: f32) -> f32 {
 /// included); NaN and infinities give NaN.
 @overflow(wrap)
 pub fn std.f32.cos(x: f32) -> f32 {
+    if std.os.target_os() == 3u8 { return cos_fast32(x) }
     let ax: u32 = x.to_bits() & 0x7fff_ffffu32
     if ax - 0x3980_0000u32 < 0x0c9c_4000u32 {
         let (k, r): (u32, f64) = reduce_small32(x.to_f64())
@@ -52,6 +54,7 @@ pub fn std.f32.cos(x: f32) -> f32 {
 /// give `(NaN, NaN)`.
 @inline @overflow(wrap)
 pub fn std.f32.sin_cos(x: f32) -> (f32, f32) {
+    if std.os.target_os() == 3u8 { return sin_cos_fast32(x) }
     let ax: u32 = x.to_bits() & 0x7fff_ffffu32
     if ax - 0x3980_0000u32 < 0x0c9c_4000u32 {
         let (k, r): (u32, f64) = reduce_small32(x.to_f64())
@@ -136,6 +139,150 @@ priv fn sin_large32(x: f32) -> f32 {
 priv fn cos_large32(x: f32) -> f32 {
     let (k, r): (u32, f64) = reduce_large32(x.abs())
     sin_cos_quadrant32(k, r).1
+}
+
+/// Bare-metal `f32` sine: range reduction in `f32` and degree-9/10 Chebyshev kernels, so no
+/// `f64` operations (and no double soft-float helpers) are required.
+@overflow(wrap)
+priv fn sin_fast32(x: f32) -> f32 {
+    let ax: u32 = x.to_bits() & 0x7fff_ffffu32
+    if ax - 0x3980_0000u32 < 0x0c9c_4000u32 {
+        let q: i32 = quadrant32_fast(x)
+        sin_quadrant32_fast(q, reduced32_fast(x, q))
+    } else if ax < 0x3980_0000u32 {
+        x
+    } else if ax < std.f32.INF {
+        sin_large32_fast(x)
+    } else {
+        x - x
+    }
+}
+
+/// Bare-metal `f32` cosine paired with [[sin_fast32]].
+@overflow(wrap)
+priv fn cos_fast32(x: f32) -> f32 {
+    let ax: u32 = x.to_bits() & 0x7fff_ffffu32
+    if ax - 0x0080_0000u32 < 0x459c_4000u32 {
+        let q: i32 = quadrant32_fast(x)
+        cos_quadrant32_fast(q, reduced32_fast(x, q))
+    } else if ax < 0x0080_0000u32 {
+        1.0
+    } else if ax < std.f32.INF {
+        cos_large32_fast(x)
+    } else {
+        x - x
+    }
+}
+
+/// Bare-metal `(sin x, cos x)` sharing one range reduction.
+@overflow(wrap)
+priv fn sin_cos_fast32(x: f32) -> (f32, f32) {
+    let ax: u32 = x.to_bits() & 0x7fff_ffffu32
+    if ax - 0x3980_0000u32 < 0x0c9c_4000u32 {
+        let q: i32 = quadrant32_fast(x)
+        sin_cos_quadrant32_fast(q, reduced32_fast(x, q))
+    } else if ax < 0x3980_0000u32 {
+        (x, 1.0)
+    } else if ax < std.f32.INF {
+        let (q, r): (i32, f32) = reduce_large32_fast(x.abs())
+        let (s, c): (f32, f32) = sin_cos_quadrant32_fast(q, r)
+        (if x < 0.0 { -s } else { s }, c)
+    } else {
+        let nan: f32 = x - x
+        (nan, nan)
+    }
+}
+
+@inline @overflow(wrap)
+priv fn sin_cos_quadrant32_fast(q: i32, r: f32) -> (f32, f32) {
+    let k: u32 = (q & 3i32).to_u32()
+    let sb: u32 = sin_kernel32_fast(r).to_bits()
+    let cb: u32 = cos_kernel32_fast(r).to_bits()
+    let swap: u32 = 0u32 - (k & 1u32)
+    let diff: u32 = (sb ^ cb) & swap
+    (
+        std.f32.from_bits((sb ^ diff) ^ ((k & 2u32) << 30u32)),
+        std.f32.from_bits((cb ^ diff) ^ (((k + 1u32) & 2u32) << 30u32)),
+    )
+}
+
+@inline @overflow(wrap)
+priv fn sin_quadrant32_fast(q: i32, r: f32) -> f32 { sin_cos_quadrant32_fast(q, r).0 }
+
+@inline @overflow(wrap)
+priv fn cos_quadrant32_fast(q: i32, r: f32) -> f32 { sin_cos_quadrant32_fast(q, r).1 }
+
+@cold
+priv fn reduce_large32_fast(a: f32) -> (i32, f32) {
+    let t: [u32; 7] = two_over_pi_times32(a)
+    let e: u32 = a.to_bits() >> 23
+    let frac: u64 = bits_at32(t, 278 - e)
+    let q: i32 = (bits_at32(t, 342 - e) & 3).to_i32()
+    if (frac >> 63) == 1 {
+        (q + 1, -times_half_pi32_fast(std.u64.wrapping_sub(0, frac)))
+    } else {
+        (q, times_half_pi32_fast(frac))
+    }
+}
+
+@cold
+priv fn sin_large32_fast(x: f32) -> f32 {
+    let (q, r): (i32, f32) = reduce_large32_fast(x.abs())
+    let v: f32 = sin_quadrant32_fast(q, r)
+    if x < 0.0 { -v } else { v }
+}
+
+@cold
+priv fn cos_large32_fast(x: f32) -> f32 {
+    let (q, r): (i32, f32) = reduce_large32_fast(x.abs())
+    cos_quadrant32_fast(q, r)
+}
+
+@inline
+priv fn quadrant32_fast(x: f32) -> i32 {
+    let y: f32 = x * 0.636_619_77
+    (if y < 0.0 { y - 0.5 } else { y + 0.5 }).to_i32()
+}
+
+@inline
+priv fn reduced32_fast(x: f32, q: i32) -> f32 {
+    let qf: f32 = q.to_f32()
+    ((x - qf * 1.570_312_5) - qf * 0.000_483_751_296_997_070_312_5) - qf * 0.000_000_075_497_899_548_918_82
+}
+
+@overflow(wrap)
+priv fn times_half_pi32_fast(g: u64) -> f32 {
+    if g == 0u64 { return 0.0 }
+    let lz: u64 = std.u64.leading_zeros(g)
+    let gn: u64 = g << lz
+    let a: f32 = ((gn >> 52) & 4095).to_f32()
+    let b: f32 = ((gn >> 40) & 4095).to_f32()
+    let c: f32 = ((gn >> 28) & 4095).to_f32()
+    let d: f32 = ((gn >> 16) & 4095).to_f32()
+    let hi: f32 = a * 3.834_962_844_848_633e-4
+    let mid: f32 = b * 9.362_702_257_931_232e-8 + a * -1.087_300_915_969_535_7e-9
+    let lo: f32 = (c * 2.285_815_980_940_242_3e-11 + a * -2.125_521_980_644_862_2e-13)
+        + (b * -2.654_543_251_878_749_3e-13 + d * 5.580_605_422_217_388_4e-15)
+    let tail: f32 = c * -6.480_818_486_032_103e-17
+        + (b * -5.189_262_648_058_745_6e-17 + a * 1.519_238_294_195_313e-17)
+    (hi + (mid + (lo + tail))) * std.f32.from_bits((127u32 - lz.to_u32()) << 23u32)
+}
+
+@inline
+priv fn sin_kernel32_fast(r: f32) -> f32 {
+    let z: f32 = r * r
+    let hi: f32 = z * 0.008_333_333_3 - 0.166_666_67
+    let lo: f32 = z * 0.000_002_755_731_9 - 0.000_198_412_7
+    r + (r * z) * (z * z * lo + hi)
+}
+
+@inline
+priv fn cos_kernel32_fast(r: f32) -> f32 {
+    let z: f32 = r * r
+    let hi: f32 = z * 0.041_666_668 - 0.5
+    let mid: f32 = 0.000_024_801_587 - z * 0.000_000_275_573_19
+    let lo: f32 = z * mid - 0.001_388_888_9
+    1.0 + z * (z * z * lo + hi)
 }
 
 /// `|x| * 2/pi` for a finite `|x| >= 10^4`, as the 216-bit product's seven `u32` words, least

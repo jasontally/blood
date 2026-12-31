@@ -1,0 +1,49 @@
+/// Bare-metal Xtensa ESP32-S3 linker-script contract and link-argv checks.
+namespace blood.drive_core;
+
+test "XTENSA_ESP32S3_DEFAULT_LINKER_SCRIPT defines startup, data, TLS, bss and stack symbols" {
+    let s = XTENSA_ESP32S3_DEFAULT_LINKER_SCRIPT
+    for sym in [
+        "OUTPUT_ARCH(xtensa)", "ENTRY(_start)", "ORIGIN = 0x40378000", "LENGTH = 0x68000", "ORIGIN = 0x3FC88000", "LENGTH = 0x68000",
+        "__stack_top", "__data_start", "__data_end", "__data_load",
+        "__tdata_start", "__tdata_end", "__tdata_load",
+        "__tbss_start", "__tbss_end", "__bss_start", "__bss_end",
+        ".literal.init", ".text.init", ".iram1.vectors", "ALIGN(1024)", "KEEP(*(.iram1.vectors))", ".dram0.dummy", "ASSERT(__bss_end <= __stack_top - __stack_size",
+    ] {
+        assert s.contains(sym)
+    }
+    // Xtensa l32r literal loads are PC-relative backwards: literal sections precede code.
+    let lit = try { std.text.find(s, "*(.literal.init)")? } catch { NotFound {} => 999999u64 }
+    let text = try { std.text.find(s, "KEEP(*(.text.init))")? } catch { NotFound {} => 0u64 }
+    assert lit < text
+}
+
+test "bare_metal_ld_flags_have_script detects direct and -Wl-wrapped linker script flags" {
+    assert !bare_metal_ld_flags_have_script([])
+    assert bare_metal_ld_flags_have_script(["-T", "board.ld"])
+    assert bare_metal_ld_flags_have_script(["-Tboard.ld"])
+    assert bare_metal_ld_flags_have_script(["--script=board.ld"])
+    assert bare_metal_ld_flags_have_script(["-Wl,-T,board.ld"])
+    assert bare_metal_ld_flags_have_script(["-Wl,--script=board.ld"])
+    assert !bare_metal_ld_flags_have_script(["-Wl,--gc-sections", "-lm"])
+}
+
+test "esp32s3 executable link argv carries bare-metal flags, Xtensa target and linker script" {
+    let plan = LinkPlan { objects: ["a.o"], out_path: "app.elf", target: ESP32S3, kind: LinkKind.Executable, linker_script: Option.Some("/tmp/board.ld") }
+    let argv = link_argv(plan, LinkInputs {}, "in.rsp", "out.tmp", LinkLld.Absent)
+    assert argv.contains("--target=xtensa-esp-unknown-elf")
+    assert argv.contains("-nostdlib")
+    assert argv.contains("-mcpu=esp32s3")
+    assert argv.contains("-femulated-tls")
+    assert argv.contains("-Wl,-T,/tmp/board.ld")
+    assert argv.contains("-Wl,--gc-sections")
+    assert !argv.contains("-fuse-ld=lld")
+    let no_script = link_argv(LinkPlan { objects: ["a.o"], out_path: "app.elf", target: ESP32S3, kind: LinkKind.Executable }, LinkInputs {}, "in.rsp", "out.tmp", LinkLld.Absent)
+    assert !no_script.any(|a: str| -> bool { a.starts_with("-Wl,-T,") })
+}
+
+test "link_effective_target_flag keeps musl spellings and names the Xtensa backend triple" {
+    assert link_effective_target_flag(LINUX_X64_MUSL) == "--target=x86_64-unknown-linux-musl"
+    assert link_effective_target_flag(LINUX_ARM64_MUSL) == "--target=aarch64-unknown-linux-musl"
+    assert link_effective_target_flag(ESP32S3) == "--target=xtensa-esp-unknown-elf"
+}
