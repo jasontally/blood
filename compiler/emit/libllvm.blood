@@ -992,7 +992,7 @@ priv fn Llvm.compile_unit(l: Llvm, u: EmittedUnit, o: ObjOptions, tm: u64, trace
 priv const LIBLLVM_CODE_MODEL: i32 = 3i32
 
 /// `LLVMRelocMode` for `triple`: default/static (0) on WebAssembly (addresses are already
-/// relative, so no GOT or GOT relocations are emitted), static (1) on bare-metal RISC-V so no
+/// relative, so no GOT or GOT relocations are emitted), static (1) on 32-bit RISC-V so no
 /// GOT/PLT relocations appear, and PIC (2) everywhere else. Shared by [[Llvm.make_machine]] and
 /// [[ObjKeyBase]].
 priv fn libllvm_reloc_mode(triple: str) -> i32 {
@@ -1024,7 +1024,7 @@ priv fn Llvm.make_machine(l: Llvm, o: ObjOptions) -> u64 needs { LlvmC } fails {
     LlvmC.vi(l.opts_level, opts, libllvm_codegen_level(o.level))
     LlvmC.vi(l.opts_reloc, opts, libllvm_reloc_mode(o.triple))
     LlvmC.vi(l.opts_model, opts, LIBLLVM_CODE_MODEL)
-    let tm = LlvmC.machine(l.machine, t, o.triple, opts)
+    let tm = LlvmC.machine(l.machine, t, llvm_triple, opts)
     LlvmC.v1(l.opts_free, opts)
     if tm == 0u64 { fail LlvmFault { msg: "${llvm_triple}: LLVM made no target machine" } }
     tm
