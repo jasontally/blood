@@ -60,9 +60,26 @@ priv enum FreestandingWriteStubs {
     Omitted
 }
 
+/// How the freestanding runtime implements bulk `memcpy`/`memmove`/`memset`.
+@derive(Copy)
+priv enum FreestandingLibcImpl { Intrinsics, ByteLoops, WordLoops }
+
+/// How `_exit` leaves the freestanding runtime.
+@derive(Copy)
+priv enum FreestandingExit { Trap, BareMetal }
+
+/// Whether the freestanding runtime emits C library/allocator fallbacks. Bare-metal static
+/// libraries omit them so the host C runtime (for example ESP-IDF/newlib) supplies its own
+/// stronger definitions instead of weak archive members shadowing them.
+@derive(Copy)
+priv enum FreestandingCLibc { Included, Omitted }
+
 /// Emit the self-contained freestanding 32-bit shared runtime IR (`rt.ll`) for `target` using
-/// `pages` as the allocator's initial heap base and growth hook.
-priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingPageSource) -> str fails { BodyGap } {
+/// `pages` as the allocator's initial heap base and growth hook. Bare-metal targets may pass
+/// optional `extra_ir` (startup entry and compiler-rt builtins) and `extra_attrs` before module
+/// flags; their libc/allocator primitives use `weak hidden` linkage and byte loops so both
+/// standalone `ld` links and C-hosted `--emit staticlib` archives link cleanly.
+priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingPageSource, extra_ir: str = "", extra_attrs: str = "") -> str fails { BodyGap } {
     if rt.mode is RtMode.Shared {
         fail BodyGap { reason: "shared runtime is supplied by the host" }
     }
@@ -99,31 +116,46 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
         RtMode.Library => if rt.arena_capacity_bytes > 0 { FreestandingHostExports.Anchored } else { FreestandingHostExports.OnDemand }
     }
     let link = rt_visibility(rt.mode)
+    let bare_metal = target_is_bare_metal(target)
+    let libc_link = if bare_metal { "weak hidden " } else { link.clone() }
+    let clibc: FreestandingCLibc = if bare_metal && rt.mode is RtMode.Library { FreestandingCLibc.Omitted } else { FreestandingCLibc.Included }
     let out = str_cap_seed(64000u64, "source_filename = \"blood\"\n; Freestanding ${triple} runtime\n")
     push_target_header(mut out, target, triple)
     out.push("\n")
     push_freestanding_intrinsics(mut out, pages)
     push_freestanding_globals(mut out, target, rt.mode, link, rt.arena_capacity_bytes, frame, host_exports, pages)
     if target_is_wasm(target) { ensure_wasm_latch_runtime(mut out, link) }
-    push_freestanding_allocator(mut out, target, link, host_exports, pages)
-    push_freestanding_libc_primitives(mut out, link)
-    push_freestanding_rtsys_stubs(mut out, link)
+    push_freestanding_allocator(mut out, target, link, libc_link, host_exports, pages, clibc)
+    if clibc is FreestandingCLibc.Included {
+        let libc_impl: FreestandingLibcImpl = if target is LlvmTarget.Esp32s3 { FreestandingLibcImpl.WordLoops } else if bare_metal { FreestandingLibcImpl.ByteLoops } else { FreestandingLibcImpl.Intrinsics }
+        let exit_mode: FreestandingExit = if bare_metal { FreestandingExit.BareMetal } else { FreestandingExit.Trap }
+        push_freestanding_libc_primitives(mut out, libc_link, libc_impl)
+        push_freestanding_rtsys_stubs(mut out, libc_link, exit_mode)
+    } else {
+        out.push("declare void @_exit(i32) noreturn\ndeclare ptr @malloc(i32)\ndeclare void @free(ptr)\ndeclare i32 @posix_memalign(ptr, i32, i32)\ndeclare ptr @realloc(ptr, i32)\ndeclare ptr @calloc(i32, i32)\ndeclare i32 @strlen(ptr)\n")
+    }
     push_state_helpers(mut out, link, state_cells(), StateHelperOptions { with_set: true, process: false, attach_arena: false }, target)
     out.push("\n")
     push_freestanding_traps_and_fail(mut out, target, link, RtTrapOptions { unchecked: rt.unchecked_bounds, library: false, ignore_site: false })
     let arena_release = emit_rt_arena_release_decl(mut out, rt)
     push_freestanding_cell_and_arena(mut out, target, link, rt.mode, frame, arena_release)
     push_freestanding_unwind_and_jobs(mut out, link)
+    if extra_ir != "" { out.push("\n"); out.push(extra_ir) }
     let suffix = target_cpu_attr_suffix(rt.target_attrs)
-    out.push("\nattributes #0 = { nounwind \"no-builtins\" \"frame-pointer\"=\"non-leaf\" \"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\"${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
+    // Xtensa reserves a7 for its frame pointer and also passes the sixth argument there.
+    let fp_attr: str = if target is LlvmTarget.Esp32s3 { "" } else { " \"frame-pointer\"=\"non-leaf\"" }
+    out.push("\nattributes #0 = { nounwind \"no-builtins\"${fp_attr} \"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\"${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
+    if extra_attrs != "" { out.push(extra_attrs) }
     out
 }
 
 /// Target-neutral integer intrinsic declarations shared by the freestanding runtime and WASI
 /// weak fallbacks.
-priv const FREESTANDING_CORE_INTRINSIC_DECLS: [FreestandingIntrinsicDecl; 5] = [
+priv const FREESTANDING_CORE_INTRINSIC_DECLS: [FreestandingIntrinsicDecl; 7] = [
     FreestandingIntrinsicDecl { sym: "@llvm.ctlz.i32", decl: "declare i32 @llvm.ctlz.i32(i32, i1 immarg) nounwind readnone" },
     FreestandingIntrinsicDecl { sym: "@llvm.cttz.i32", decl: "declare i32 @llvm.cttz.i32(i32, i1 immarg) nounwind readnone" },
+    FreestandingIntrinsicDecl { sym: "@llvm.ctlz.i64", decl: "declare i64 @llvm.ctlz.i64(i64, i1 immarg) nounwind readnone" },
+    FreestandingIntrinsicDecl { sym: "@llvm.cttz.i64", decl: "declare i64 @llvm.cttz.i64(i64, i1 immarg) nounwind readnone" },
     FreestandingIntrinsicDecl { sym: "@llvm.umax.i32", decl: "declare i32 @llvm.umax.i32(i32, i32) nounwind readnone" },
     FreestandingIntrinsicDecl { sym: "@llvm.umin.i32", decl: "declare i32 @llvm.umin.i32(i32, i32) nounwind readnone" },
     FreestandingIntrinsicDecl { sym: "@llvm.uadd.with.overflow.i32", decl: "declare { i32, i1 } @llvm.uadd.with.overflow.i32(i32, i32) nounwind readnone" },
@@ -453,7 +485,7 @@ priv fn freestanding_export_attr(target: LlvmTarget, name: str) -> str {
     if target_is_wasm(target) { "\"wasm-export-name\"=\"$name\" " } else { "" }
 }
 
-priv fn push_freestanding_allocator(mut out: str, target: LlvmTarget, link: str, host_exports: FreestandingHostExports, pages: FreestandingPageSource) {
+priv fn push_freestanding_allocator(mut out: str, target: LlvmTarget, link: str, libc_link: str, host_exports: FreestandingHostExports, pages: FreestandingPageSource, clibc: FreestandingCLibc = FreestandingCLibc.Included) {
     push_freestanding_alloc_core(mut out, pages)
     let (h_link, alloc_exp, free_exp, trap_exp): (str, str, str, str) = match host_exports {
         FreestandingHostExports.Omitted => (link.clone(), "", "", "")
@@ -482,22 +514,104 @@ priv fn push_freestanding_allocator(mut out: str, target: LlvmTarget, link: str,
     push_ir_fn(mut out, "define ${h_link}ptr @__blood_last_trap_ptr() ${trap_exp}#0", [
         ("entry", ["ret ptr @__blood_last_trap"]),
     ])
-    push_freestanding_alloc_libc(mut out, link, pages.fresh_pages)
+    if clibc is FreestandingCLibc.Included { push_freestanding_alloc_libc(mut out, libc_link, pages.fresh_pages) }
 }
 
-priv fn push_freestanding_libc_primitives(mut out: str, link: str) {
+/// Xtensa bare-metal `memcpy`/`memmove`/`memset`: aligned 32-bit word copies with byte
+/// head/tail handling and overlap-safe backward direction for memmove. Word accesses only ever
+/// use 4-byte-aligned addresses (Xtensa unaligned word loads trap). `#0` carries `"no-builtins"`.
+priv fn push_freestanding_word_libc(mut out: str, link: str) {
+    push_ir_fn(mut out, "define ${link}ptr @memcpy(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
+        ("entry", ["%z = icmp eq i32 %n, 0", "br i1 %z, label %ret_blk, label %chk"]),
+        ("chk", ["%da = ptrtoint ptr %dst to i32", "%sa = ptrtoint ptr %src to i32", "%dm = and i32 %da, 3", "%sm = and i32 %sa, 3", "%same = icmp eq i32 %dm, %sm", "br i1 %same, label %aligned_case, label %byte_entry"]),
+        ("aligned_case", ["%neg = sub i32 0, %dm", "%head0 = and i32 %neg, 3", "%lt = icmp ult i32 %n, %head0", "%head = select i1 %lt, i32 %n, i32 %head0", "br label %head_loop"]),
+        ("head_loop", ["%hi = phi i32 [ 0, %aligned_case ], [ %hnext, %head_step ]", "%hdone = icmp uge i32 %hi, %head", "br i1 %hdone, label %after_head, label %head_step"]),
+        ("head_step", ["%hps = getelementptr inbounds i8, ptr %src, i32 %hi", "%hpd = getelementptr inbounds i8, ptr %dst, i32 %hi", "%hv = load i8, ptr %hps, align 1", "store i8 %hv, ptr %hpd, align 1", "%hnext = add i32 %hi, 1", "br label %head_loop"]),
+        ("after_head", ["%rem = sub i32 %n, %head", "%words = lshr i32 %rem, 2", "%words4 = shl i32 %words, 2", "%tail_start = add i32 %head, %words4", "br label %word_loop"]),
+        ("word_loop", ["%wi = phi i32 [ 0, %after_head ], [ %wnext, %word_step ]", "%wdone = icmp uge i32 %wi, %words", "br i1 %wdone, label %tail_loop, label %word_step"]),
+        ("word_step", ["%wbytes = shl i32 %wi, 2", "%woff = add i32 %head, %wbytes", "%wps = getelementptr inbounds i8, ptr %src, i32 %woff", "%wpd = getelementptr inbounds i8, ptr %dst, i32 %woff", "%wv = load i32, ptr %wps, align 4", "store i32 %wv, ptr %wpd, align 4", "%wnext = add i32 %wi, 1", "br label %word_loop"]),
+        ("tail_loop", ["%ti = phi i32 [ %tail_start, %word_loop ], [ %tnext, %tail_step ]", "%tdone = icmp uge i32 %ti, %n", "br i1 %tdone, label %ret_blk, label %tail_step"]),
+        ("tail_step", ["%tps = getelementptr inbounds i8, ptr %src, i32 %ti", "%tpd = getelementptr inbounds i8, ptr %dst, i32 %ti", "%tv = load i8, ptr %tps, align 1", "store i8 %tv, ptr %tpd, align 1", "%tnext = add i32 %ti, 1", "br label %tail_loop"]),
+        ("byte_entry", ["br label %byte_loop"]),
+        ("byte_loop", ["%bi = phi i32 [ 0, %byte_entry ], [ %bnext, %byte_step ]", "%bdone = icmp uge i32 %bi, %n", "br i1 %bdone, label %ret_blk, label %byte_step"]),
+        ("byte_step", ["%bps = getelementptr inbounds i8, ptr %src, i32 %bi", "%bpd = getelementptr inbounds i8, ptr %dst, i32 %bi", "%bv = load i8, ptr %bps, align 1", "store i8 %bv, ptr %bpd, align 1", "%bnext = add i32 %bi, 1", "br label %byte_loop"]),
+        ("ret_blk", ["ret ptr %dst"]),
+    ])
+    push_ir_fn(mut out, "define ${link}ptr @memmove(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
+        ("entry", ["%da0 = ptrtoint ptr %dst to i32", "%sa0 = ptrtoint ptr %src to i32", "%z = icmp eq i32 %n, 0", "%eq = icmp eq i32 %da0, %sa0", "%skip = or i1 %z, %eq", "br i1 %skip, label %ret_blk, label %chkdir"]),
+        ("chkdir", ["%fwd = icmp ult i32 %da0, %sa0", "br i1 %fwd, label %do_fwd, label %chk_overlap"]),
+        ("chk_overlap", ["%diff = sub i32 %da0, %sa0", "%noover = icmp uge i32 %diff, %n", "br i1 %noover, label %do_fwd, label %backward"]),
+        ("do_fwd", ["%r = call ptr @memcpy(ptr %dst, ptr %src, i32 %n)", "ret ptr %dst"]),
+        ("backward", ["%dm = and i32 %da0, 3", "%sm = and i32 %sa0, 3", "%same = icmp eq i32 %dm, %sm", "br i1 %same, label %bwd_tail_init, label %byte_bwd_init"]),
+        ("bwd_tail_init", ["br label %bwd_tail_loop"]),
+        ("bwd_tail_loop", ["%i = phi i32 [ %n, %bwd_tail_init ], [ %inext, %bwd_tail_step ]", "%iz = icmp eq i32 %i, 0", "br i1 %iz, label %ret_blk, label %bwd_tail_chk"]),
+        ("bwd_tail_chk", ["%dend = add i32 %da0, %i", "%al = and i32 %dend, 3", "%isal = icmp eq i32 %al, 0", "br i1 %isal, label %bwd_word_loop, label %bwd_tail_step"]),
+        ("bwd_tail_step", ["%idx = sub i32 %i, 1", "%bps = getelementptr inbounds i8, ptr %src, i32 %idx", "%bpd = getelementptr inbounds i8, ptr %dst, i32 %idx", "%bv = load i8, ptr %bps, align 1", "store i8 %bv, ptr %bpd, align 1", "%inext = sub i32 %i, 1", "br label %bwd_tail_loop"]),
+        ("bwd_word_loop", ["%wi = phi i32 [ %i, %bwd_tail_chk ], [ %wnext, %bwd_word_step ]", "%wcan = icmp uge i32 %wi, 4", "br i1 %wcan, label %bwd_word_step, label %bwd_head_loop"]),
+        ("bwd_word_step", ["%wn = sub i32 %wi, 4", "%wps = getelementptr inbounds i8, ptr %src, i32 %wn", "%wpd = getelementptr inbounds i8, ptr %dst, i32 %wn", "%wv = load i32, ptr %wps, align 4", "store i32 %wv, ptr %wpd, align 4", "%wnext = sub i32 %wi, 4", "br label %bwd_word_loop"]),
+        ("bwd_head_loop", ["%hi = phi i32 [ %wi, %bwd_word_loop ], [ %hnext, %bwd_head_step ]", "%hz = icmp eq i32 %hi, 0", "br i1 %hz, label %ret_blk, label %bwd_head_step"]),
+        ("bwd_head_step", ["%hidx = sub i32 %hi, 1", "%hps = getelementptr inbounds i8, ptr %src, i32 %hidx", "%hpd = getelementptr inbounds i8, ptr %dst, i32 %hidx", "%hv = load i8, ptr %hps, align 1", "store i8 %hv, ptr %hpd, align 1", "%hnext = sub i32 %hi, 1", "br label %bwd_head_loop"]),
+        ("byte_bwd_init", ["br label %byte_bwd_loop"]),
+        ("byte_bwd_loop", ["%ci = phi i32 [ %n, %byte_bwd_init ], [ %cnext, %byte_bwd_step ]", "%cz = icmp eq i32 %ci, 0", "br i1 %cz, label %ret_blk, label %byte_bwd_step"]),
+        ("byte_bwd_step", ["%cidx = sub i32 %ci, 1", "%cps = getelementptr inbounds i8, ptr %src, i32 %cidx", "%cpd = getelementptr inbounds i8, ptr %dst, i32 %cidx", "%cv = load i8, ptr %cps, align 1", "store i8 %cv, ptr %cpd, align 1", "%cnext = sub i32 %ci, 1", "br label %byte_bwd_loop"]),
+        ("ret_blk", ["ret ptr %dst"]),
+    ])
+    push_ir_fn(mut out, "define ${link}ptr @memset(ptr %dst, i32 %c, i32 %n) #0", [
+        ("entry", ["%z = icmp eq i32 %n, 0", "br i1 %z, label %ret_blk, label %go"]),
+        ("go", ["%b = trunc i32 %c to i8", "%za = zext i8 %b to i32", "%sh1 = shl i32 %za, 8", "%o1 = or i32 %za, %sh1", "%sh2 = shl i32 %o1, 16", "%word = or i32 %o1, %sh2", "%da = ptrtoint ptr %dst to i32", "%neg = sub i32 0, %da", "%head0 = and i32 %neg, 3", "%lt = icmp ult i32 %n, %head0", "%head = select i1 %lt, i32 %n, i32 %head0", "br label %head_loop"]),
+        ("head_loop", ["%hi = phi i32 [ 0, %go ], [ %hnext, %head_step ]", "%hdone = icmp uge i32 %hi, %head", "br i1 %hdone, label %after_head, label %head_step"]),
+        ("head_step", ["%hpd = getelementptr inbounds i8, ptr %dst, i32 %hi", "store i8 %b, ptr %hpd, align 1", "%hnext = add i32 %hi, 1", "br label %head_loop"]),
+        ("after_head", ["%rem = sub i32 %n, %head", "%words = lshr i32 %rem, 2", "%words4 = shl i32 %words, 2", "%tail_start = add i32 %head, %words4", "br label %word_loop"]),
+        ("word_loop", ["%wi = phi i32 [ 0, %after_head ], [ %wnext, %word_step ]", "%wdone = icmp uge i32 %wi, %words", "br i1 %wdone, label %tail_loop, label %word_step"]),
+        ("word_step", ["%wbytes = shl i32 %wi, 2", "%woff = add i32 %head, %wbytes", "%wpd = getelementptr inbounds i8, ptr %dst, i32 %woff", "store i32 %word, ptr %wpd, align 4", "%wnext = add i32 %wi, 1", "br label %word_loop"]),
+        ("tail_loop", ["%ti = phi i32 [ %tail_start, %word_loop ], [ %tnext, %tail_step ]", "%tdone = icmp uge i32 %ti, %n", "br i1 %tdone, label %ret_blk, label %tail_step"]),
+        ("tail_step", ["%tpd = getelementptr inbounds i8, ptr %dst, i32 %ti", "store i8 %b, ptr %tpd, align 1", "%tnext = add i32 %ti, 1", "br label %tail_loop"]),
+        ("ret_blk", ["ret ptr %dst"]),
+    ])
+}
+
+priv fn push_freestanding_libc_primitives(mut out: str, link: str, impl: FreestandingLibcImpl = FreestandingLibcImpl.Intrinsics) {
     push_ir_fn(mut out, "define ${link}i128 @__multi3(i128 %a, i128 %b) #0", [
         ("entry", ["%alo = trunc i128 %a to i64", "%ash = lshr i128 %a, 64", "%ahi = trunc i128 %ash to i64", "%blo = trunc i128 %b to i64", "%bsh = lshr i128 %b, 64", "%bhi = trunc i128 %bsh to i64", "%x0 = and i64 %alo, 4294967295", "%y0 = and i64 %blo, 4294967295", "%p00 = mul nuw i64 %y0, %x0", "%p00h = lshr i64 %p00, 32", "%p00l = and i64 %p00, 4294967295", "%x1 = lshr i64 %alo, 32", "%p10 = mul nuw i64 %y0, %x1", "%t1 = add nuw i64 %p00h, %p10", "%t1h = lshr i64 %t1, 32", "%t1l = and i64 %t1, 4294967295", "%y1 = lshr i64 %blo, 32", "%p01 = mul nuw i64 %y1, %x0", "%t2 = add nuw i64 %t1l, %p01", "%t2s = shl i64 %t2, 32", "%rlo = or i64 %t2s, %p00l", "%t2h = lshr i64 %t2, 32", "%p11 = mul nuw i64 %y1, %x1", "%zlo = zext i64 %rlo to i128", "%ab = mul i64 %ahi, %blo", "%ba = mul i64 %bhi, %alo", "%h0 = add i64 %p11, %ab", "%h1 = add i64 %h0, %ba", "%h2 = add i64 %h1, %t1h", "%rhi = add i64 %h2, %t2h", "%zhi = zext i64 %rhi to i128", "%shi = shl nuw i128 %zhi, 64", "%res = or i128 %shi, %zlo", "ret i128 %res"]),
     ])
-    push_ir_fn(mut out, "define ${link}ptr @memcpy(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
-        ("entry", ["call void @llvm.memcpy.p0.p0.i32(ptr %dst, ptr %src, i32 %n, i1 false)", "ret ptr %dst"]),
-    ])
-    push_ir_fn(mut out, "define ${link}ptr @memmove(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
-        ("entry", ["call void @llvm.memmove.p0.p0.i32(ptr %dst, ptr %src, i32 %n, i1 false)", "ret ptr %dst"]),
-    ])
-    push_ir_fn(mut out, "define ${link}ptr @memset(ptr %dst, i32 %c, i32 %n) #0", [
-        ("entry", ["%b = trunc i32 %c to i8", "call void @llvm.memset.p0.i32(ptr %dst, i8 %b, i32 %n, i1 false)", "ret ptr %dst"]),
-    ])
+    if impl is FreestandingLibcImpl.WordLoops {
+        push_freestanding_word_libc(mut out, link)
+    } else if impl is FreestandingLibcImpl.ByteLoops {
+        // Bare-metal targets have no bulk-memory instruction; LLVM lowers `@llvm.memcpy`/`memmove`/
+        // `memset` back into calls to `@memcpy`/`@memmove`/`@memset`. `#0` carries `"no-builtins"`,
+        // so explicit byte loops compile without self-recursion.
+        push_ir_fn(mut out, "define ${link}ptr @memcpy(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
+            ("entry", ["br label %loop"]),
+            ("loop", ["%i = phi i32 [ 0, %entry ], [ %next, %step ]", "%done = icmp uge i32 %i, %n", "br i1 %done, label %ret_blk, label %step"]),
+            ("step", ["%ps = getelementptr inbounds i8, ptr %src, i32 %i", "%pd = getelementptr inbounds i8, ptr %dst, i32 %i", "%v = load i8, ptr %ps, align 1", "store i8 %v, ptr %pd, align 1", "%next = add i32 %i, 1", "br label %loop"]),
+            ("ret_blk", ["ret ptr %dst"]),
+        ])
+        push_ir_fn(mut out, "define ${link}ptr @memmove(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
+            ("entry", ["%da = ptrtoint ptr %dst to i32", "%sa = ptrtoint ptr %src to i32", "%eq = icmp eq i32 %da, %sa", "%z = icmp eq i32 %n, 0", "%skip = or i1 %eq, %z", "br i1 %skip, label %ret_blk, label %dir"]),
+            ("dir", ["%bwd = icmp ugt i32 %da, %sa", "br i1 %bwd, label %bwd_loop, label %fwd_loop"]),
+            ("fwd_loop", ["%fi = phi i32 [ 0, %dir ], [ %fnext, %fwd_step ]", "%fdone = icmp uge i32 %fi, %n", "br i1 %fdone, label %ret_blk, label %fwd_step"]),
+            ("fwd_step", ["%fps = getelementptr inbounds i8, ptr %src, i32 %fi", "%fpd = getelementptr inbounds i8, ptr %dst, i32 %fi", "%fv = load i8, ptr %fps, align 1", "store i8 %fv, ptr %fpd, align 1", "%fnext = add i32 %fi, 1", "br label %fwd_loop"]),
+            ("bwd_loop", ["%bi = phi i32 [ %n, %dir ], [ %bidx, %bwd_step ]", "%bdone = icmp eq i32 %bi, 0", "br i1 %bdone, label %ret_blk, label %bwd_step"]),
+            ("bwd_step", ["%bidx = sub i32 %bi, 1", "%bps = getelementptr inbounds i8, ptr %src, i32 %bidx", "%bpd = getelementptr inbounds i8, ptr %dst, i32 %bidx", "%bv = load i8, ptr %bps, align 1", "store i8 %bv, ptr %bpd, align 1", "br label %bwd_loop"]),
+            ("ret_blk", ["ret ptr %dst"]),
+        ])
+        push_ir_fn(mut out, "define ${link}ptr @memset(ptr %dst, i32 %c, i32 %n) #0", [
+            ("entry", ["%b = trunc i32 %c to i8", "br label %loop"]),
+            ("loop", ["%i = phi i32 [ 0, %entry ], [ %next, %step ]", "%done = icmp uge i32 %i, %n", "br i1 %done, label %ret_blk, label %step"]),
+            ("step", ["%pd = getelementptr inbounds i8, ptr %dst, i32 %i", "store i8 %b, ptr %pd, align 1", "%next = add i32 %i, 1", "br label %loop"]),
+            ("ret_blk", ["ret ptr %dst"]),
+        ])
+    } else {
+        push_ir_fn(mut out, "define ${link}ptr @memcpy(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
+            ("entry", ["call void @llvm.memcpy.p0.p0.i32(ptr %dst, ptr %src, i32 %n, i1 false)", "ret ptr %dst"]),
+        ])
+        push_ir_fn(mut out, "define ${link}ptr @memmove(ptr %dst, ptr nocapture readonly %src, i32 %n) #0", [
+            ("entry", ["call void @llvm.memmove.p0.p0.i32(ptr %dst, ptr %src, i32 %n, i1 false)", "ret ptr %dst"]),
+        ])
+        push_ir_fn(mut out, "define ${link}ptr @memset(ptr %dst, i32 %c, i32 %n) #0", [
+            ("entry", ["%b = trunc i32 %c to i8", "call void @llvm.memset.p0.i32(ptr %dst, i8 %b, i32 %n, i1 false)", "ret ptr %dst"]),
+        ])
+    }
     push_ir_fn(mut out, "define ${link}i32 @strlen(ptr nocapture readonly %s) readonly #0", [
         ("entry", ["br label %loop"]),
         ("loop", ["%i = phi i32 [ 0, %entry ], [ %next, %step ]", "%p = getelementptr inbounds i8, ptr %s, i32 %i", "%b = load i8, ptr %p, align 1", "%z = icmp eq i8 %b, 0", "br i1 %z, label %done, label %step"]),
@@ -694,7 +808,7 @@ priv fn push_freestanding_libc_stubs(mut out: str, link: str, write_stubs: Frees
     ])
 }
 
-priv fn push_freestanding_rtsys_stubs(mut out: str, link: str) {
+priv fn push_freestanding_rtsys_stubs(mut out: str, link: str, exit_mode: FreestandingExit = FreestandingExit.Trap) {
     push_ir_fn(mut out, "define ${link}i32 @clock_gettime(i32 %clk, ptr %ts) #0", [
         ("entry", ["%has = icmp ne ptr %ts, null", "br i1 %has, label %fill, label %done"]),
         ("fill", ["store i64 0, ptr %ts, align 8", "%nsp = getelementptr inbounds i8, ptr %ts, i32 8", "store i64 0, ptr %nsp, align 8", "br label %done"]),
@@ -706,7 +820,11 @@ priv fn push_freestanding_rtsys_stubs(mut out: str, link: str) {
     out.push("define ${link}i32 @madvise(i64 %a, i64 %b, i32 %adv) #0 {\nentry:\n  ret i32 0\n}\n")
     out.push("define ${link}i64 @dlsym(i64 %h, ptr nocapture readonly %name) #0 {\nentry:\n  ret i64 0\n}\n")
     push_freestanding_libc_stubs(mut out, link, FreestandingWriteStubs.Included)
-    out.push("define ${link}void @_exit(i32 %code) noreturn #0 {\nentry:\n  call void @__blood_wasm_record_trap(i32 255, ptr @.rt_site) #1\n  unreachable\n}\n")
+    if exit_mode is FreestandingExit.BareMetal {
+        out.push("define ${link}void @_exit(i32 %code) noreturn #0 {\nentry:\n  call void @__blood_bare_metal_exit(i32 %code)\n  unreachable\n}\n")
+    } else {
+        out.push("define ${link}void @_exit(i32 %code) noreturn #0 {\nentry:\n  call void @__blood_wasm_record_trap(i32 255, ptr @.rt_site) #1\n  unreachable\n}\n")
+    }
     out.push("define ${link}i32 @pthread_create(ptr %t, ptr %a, ptr %s, ptr %arg) #0 {\nentry:\n  ret i32 11\n}\n")
     out.push("define ${link}i32 @pthread_join(ptr %t, ptr %r) #0 {\nentry:\n  ret i32 22\n}\n")
     out.push("define ${link}i32 @pthread_detach(ptr %t) #0 {\nentry:\n  ret i32 0\n}\n")

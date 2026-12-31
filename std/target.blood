@@ -1,0 +1,95 @@
+/// Target machine primitives for bare-metal ports: interrupt masking, core identity, special
+/// registers, and compiler-owned task context switch. These declarations lower only on ESP32-S3
+/// (`blood build --target esp32s3`); every other target traps if one is reached.
+namespace std.target;
+
+/// Xtensa special registers exposed by `std.target.special_read` / `special_write`.
+@derive(Copy)
+pub enum SpecialReg { Ps, Cpenable, Ccount, Ccompare0, Ccompare1, Ccompare2, Interrupt, Intenable, Threadptr, Intclear }
+
+@inline
+priv fn target_irq_save_raw() -> u32 = @intrinsic("target_irq_save");
+
+@inline
+priv fn target_irq_restore_raw(level: u32) = @intrinsic("target_irq_restore");
+
+@inline
+priv fn target_core_id_raw() -> u32 = @intrinsic("target_core_id");
+
+@inline
+priv fn target_special_read_raw(reg: u32) -> u32 = @intrinsic("target_special_read");
+
+@inline
+priv fn target_special_write_raw(reg: u32, value: u32) = @intrinsic("target_special_write");
+
+@inline
+priv fn target_context_switch_raw(save_out: u32, new_sp: u32) = @intrinsic("target_context_switch");
+
+@inline
+priv fn target_context_prepare_raw(stack_top: u32, entry: u32, arg: u32, threadptr: u32) -> u32 = @intrinsic("target_context_prepare");
+
+@inline
+priv fn target_halt_raw() = @intrinsic("target_halt");
+
+@inline
+priv fn target_syscall_raw() = @intrinsic("target_syscall");
+
+@inline
+priv fn target_fn_addr_raw(entry: fn() -> ()) -> u32 = @intrinsic("target_fn_addr");
+
+@inline
+priv fn target_start_core1_raw(code: u32) -> u32 = @intrinsic("target_start_core1");
+
+@inline
+priv fn special_reg_code(reg: SpecialReg) -> u32 {
+    match reg {
+        SpecialReg.Ps => 0u32, SpecialReg.Cpenable => 1u32, SpecialReg.Ccount => 2u32,
+        SpecialReg.Ccompare0 => 3u32, SpecialReg.Ccompare1 => 4u32, SpecialReg.Ccompare2 => 5u32,
+        SpecialReg.Interrupt => 6u32, SpecialReg.Intenable => 7u32, SpecialReg.Threadptr => 8u32,
+        SpecialReg.Intclear => 9u32,
+    }
+}
+
+/// Saves PS and masks low/medium interrupts at PS.INTLEVEL=3 (XCHAL_EXCM_LEVEL). Pass the result
+/// to `irq_restore` to restore the previous level.
+pub fn irq_save() -> u32 { target_irq_save_raw() }
+
+/// Restores the PS.INTLEVEL saved by `irq_save`.
+pub fn irq_restore(saved: u32) { target_irq_restore_raw(saved) }
+
+/// Returns this core's id: 0 on the PRO core, 1 on the APP core (PRID bit 13).
+pub fn core_id() -> u32 { target_core_id_raw() }
+
+/// Reads one Xtensa special register.
+pub fn special_read(reg: SpecialReg) -> u32 { target_special_read_raw(special_reg_code(reg)) }
+
+/// Writes one Xtensa special register and synchronizes.
+pub fn special_write(reg: SpecialReg, value: u32) { target_special_write_raw(special_reg_code(reg), value) }
+
+/// Low-level restore/handoff: restores the compiler context frame whose saved stack pointer is
+/// `new_sp` (a start frame from `context_prepare` or an interrupt frame). It does not save the
+/// caller's context; use `std.port.context_switch` for task-to-task switching. Never returns.
+pub fn context_switch(save_out: u32, new_sp: u32) { target_context_switch_raw(save_out, new_sp) }
+
+/// Prepares a new task start frame (208 bytes, 16-byte aligned) at `stack_top` and returns its
+/// saved stack pointer. `stack_top` must be a data-addressable address (DRAM alias on ESP32-S3,
+/// e.g. 0x3FC88000..0x3FCF0000). `entry` is the task entry code address, `arg` is its first
+/// (call4) argument in a6, and `threadptr` is the initial THREADPTR. The start PS is
+/// `PS_UM|PS_EXCM|PS_WOE|PS_CALLINC(1)`; `rfe` clears EXCM and enters windowed ABI code.
+pub fn context_prepare(stack_top: u32, entry: u32, arg: u32, threadptr: u32) -> u32 {
+    target_context_prepare_raw(stack_top, entry, arg, threadptr)
+}
+
+/// Halts this core in a `waiti 0` loop (never returns).
+pub fn halt() -> () { target_halt_raw() }
+
+/// Executes the Xtensa `syscall` exception instruction. Used by `std.port` to enter the exception
+/// dispatcher for a synchronous context switch; ordinary code should use `std.port.context_switch`.
+pub fn syscall() -> () { target_syscall_raw() }
+
+/// Releases the ESP32-S3 APPCPU (core 1) from reset with `entry` as its first Blood function.
+/// The runtime provides a dedicated DRAM stack and installs VECBASE/CPENABLE/interrupt masking
+/// on core 1 before entering `entry`; returns false if already started or on non-core-0 callers.
+pub fn start_core1(entry: fn() -> ()) -> bool {
+    target_start_core1_raw(target_fn_addr_raw(entry)) != 0u32
+}

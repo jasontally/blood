@@ -232,6 +232,16 @@ test "emit_cc_flags_for_cpu: full LTO asks -flto=full on Release including wasm 
     assert emit_obj_path("/objs", thin, "0123") != emit_obj_path("/objs", fat, "0123")
 }
 
+test "emit_cc_flags_for_cpu: esp32s3 Release disables the Xtensa DAG combiner for FP-select constants" {
+    let rel = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Release, "xtensa-esp32s3-unknown", "", blood.drive_core.LtoMode.Off)
+    assert rel.contains("-mcpu=esp32s3") && rel.contains("-femulated-tls")
+    assert rel.contains("-mllvm") && rel.contains("-combiner-disabled")
+    let dev = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Dev, "xtensa-esp32s3-unknown", "", blood.drive_core.LtoMode.Off)
+    assert dev.contains("-femulated-tls") && !dev.contains("-combiner-disabled")
+    let native = emit_cc_flags_for_cpu(blood.drive_core.EmitPurpose.Release, "x86_64-unknown-linux-gnu", "", blood.drive_core.LtoMode.Off)
+    assert !native.contains("-combiner-disabled")
+}
+
 test "emit_cc_cpu_flag_for honors BLOOD_CPU overrides including generic, bare names, and raw flags" {
     assert emit_cc_cpu_flag_for("x86_64-unknown-linux-gnu", "generic") is Option.None
     assert emit_cc_cpu_flag_for("aarch64-unknown-linux-gnu", "generic") is Option.None
@@ -796,6 +806,13 @@ test "compile_objects decorates --pgo=use profile format mismatches for Apple cl
         assert custom_err.contains("`$custom_dir/llvm-profdata merge -o <out>.profdata <raw>.profraw`")
         assert !custom_err.contains("xcrun llvm-profdata")
     }
+}
+
+test "link_plan_for preserves --linker-script" {
+    let cc = CcIdentity { version: "x", target: "xtensa-esp-unknown-elf", flags: [] }
+    let plan = blood.drive_core.LinkPlan { objects: ["a.o"], out_path: "out/app.elf", target: blood.drive_core.ESP32S3, linker_script: Option.Some("board.ld") }
+    let out = link_plan_for(plan, cc, "/objs", false)
+    assert out.linker_script is Option.Some("board.ld")
 }
 
 /// The link reads LTO and PGO from the compile identity its objects were built under
@@ -2436,7 +2453,7 @@ test "Windows COFF flag keys compiler identity, keeps backing eligible, and zero
             match blood.drive_core.physical_host_target().arch() {
                 .X86_64 => ("x86_64-pc-windows-msvc", 0x64, 0x86)
                 .Aarch64 => ("aarch64-pc-windows-msvc", 0x64, 0xaa)
-                .Wasm32 => return
+                .Wasm32 | .Xtensa => return
             }
         let cc_path = blood.drive_core.cc_program()
         if !blood.drive_core.link_cc_is_clang(cc_path) { return }

@@ -1,0 +1,446 @@
+/// ESP32-S3 port contract: critical sections, task contexts, pinned root state, IRQ/timer
+/// registration, and section placement. Backed by `std.target` and compiler runtime helpers;
+/// no C, assembly, or FFI is needed in consumer code.
+namespace std.port;
+
+/// Opaque context handle; `raw == 0` is absent/invalid. Ids 1 and 2 are the bootstrap contexts
+/// for core 0 and core 1; user contexts start at 3.
+@derive(Eq, Hash, Copy)
+pub struct ContextId { priv raw: u32 }
+
+pub fn ContextId.is_valid(id: ContextId) -> bool { id.raw != 0u32 }
+
+/// Opaque handle to one pinned root value. `raw == 0` is absent/invalid.
+@derive(Eq, Hash, Copy)
+pub struct RootId { priv raw: u32 }
+
+pub fn RootId.is_valid(id: RootId) -> bool { id.raw != 0u32 }
+
+@inline priv fn port_block_addr() -> u64 = @intrinsic("target_port_root_addr");
+@inline priv fn port_fn_addr(entry: fn(u32) -> ()) -> u32 = @intrinsic("target_fn_addr");
+@inline priv fn port_handler_addr(entry: fn(u32) -> ()) -> u32 = @intrinsic("target_fn_addr");
+@inline priv fn port_nullary_addr(entry: fn() -> ()) -> u32 = @intrinsic("target_fn_addr");
+@inline priv fn port_trampoline_addr() -> u32 = @intrinsic("target_task_trampoline_addr");
+@inline priv fn port_type_lo<T: ?Discard>() -> u64 = @intrinsic("type_id_lo");
+@inline priv fn port_type_hi<T: ?Discard>() -> u64 = @intrinsic("type_id_hi");
+
+priv const PORT_ROOT_BASE: u64 = 0u64;
+priv const PORT_ROOT_STRIDE: u64 = 32u64;
+priv const PORT_ROOT_SLOTS: u32 = 32u32;
+
+priv const PORT_CTX_BASE: u64 = 1088u64;
+priv const PORT_CTX_STRIDE: u64 = 32u64;
+priv const PORT_CTX_MAX: u32 = 111u32;
+priv const PORT_CTX_FIRST_USER: u32 = 3u32;
+priv const PORT_CURRENT_BASE: u64 = 5728u64;
+priv const PORT_DEFERRED_BASE: u64 = 5736u64;
+priv const PORT_ISR_BASE: u64 = 5744u64;
+
+priv const PORT_IRQ_BASE: u64 = 4640u64;
+priv const PORT_IRQ_CORE_STRIDE: u64 = 512u64;
+priv const PORT_IRQ_SLOTS: u32 = 32u32;
+priv const PORT_IRQ_STRIDE: u64 = 16u64;
+
+priv const PORT_TICK_BASE: u64 = 5664u64;
+priv const PORT_TICK_CORE_STRIDE: u64 = 16u64;
+
+// ---------------------------------------------------------------- critical sections
+
+pub fn interrupt_save() -> u32 { std.target.irq_save() }
+pub fn interrupt_restore(state: u32) { std.target.irq_restore(state) }
+pub fn core_id() -> u32 { std.target.core_id() }
+pub fn in_isr() -> bool {
+    let core = std.target.core_id()
+    let addr = port_block_addr() + PORT_ISR_BASE + core.to_u64() * 4u64
+    std.rt.cell_load_at<u32>(addr) != 0u32
+}
+pub fn fence() { std.sync.fence(std.sync.Ordering.SeqCst) }
+pub fn cycle_count() -> u32 { std.target.special_read(.Ccount) }
+pub fn halt() -> () { std.target.halt() }
+
+// ---------------------------------------------------------------- pinned root state
+
+priv fn port_root_slice_at<T>(addr: u64) -> [T] = @intrinsic("target_root_slice");
+
+priv fn port_root_slot(id: u32) -> u64 {
+    assert id >= 1u32 && id <= PORT_ROOT_SLOTS
+    port_block_addr() + PORT_ROOT_BASE + (id - 1u32).to_u64() * PORT_ROOT_STRIDE
+}
+
+/// Pins a typed root value in a target-owned heap cell reachable from tasks and ISRs, and
+/// returns its slot handle. Multiple independent roots with different or equal types may be
+/// pinned in one image. Allocation failure traps.
+pub fn set_root<T>(move value: T) -> RootId {
+    let saved = interrupt_save()
+    defer { interrupt_restore(saved) }
+    let i: u32 = 1u32
+    while i <= PORT_ROOT_SLOTS {
+        let slot = port_root_slot(i)
+        if std.rt.cell_load_at<u64>(slot + 8u64) == 0u64 {
+            let bytes = std.mem.size_of<T>()
+            let alloc_bytes: u64 = if bytes == 0u64 { 1u64 } else { bytes }
+            let raw = std.rt.rt_alloc(alloc_bytes)
+            assert raw != 0u64
+            let addr = raw.to_u32()
+            // Slice descriptor `{ ptr, i64 }` in the 32-bit layout: ptr at +0, len at +8.
+            std.rt.cell_store_at<u32>(slot + 0u64, addr)
+            std.rt.cell_store_at<u64>(slot + 16u64, port_type_lo<T>())
+            std.rt.cell_store_at<u64>(slot + 24u64, port_type_hi<T>())
+            std.rt.cell_store_at<T>(raw, move value)
+            std.rt.cell_store_at<u64>(slot + 8u64, 1u64)
+            return RootId { raw: i }
+        }
+        i += 1u32
+    }
+    assert false
+    RootId { raw: 0u32 }
+}
+
+/// Finds the first initialized root slot pinned with type `T`, or None.
+pub fn find_root<T>() -> Option<RootId> {
+    let i: u32 = 1u32
+    while i <= PORT_ROOT_SLOTS {
+        let slot = port_root_slot(i)
+        if std.rt.cell_load_at<u64>(slot + 8u64) == 1u64
+            && std.rt.cell_load_at<u64>(slot + 16u64) == port_type_lo<T>()
+            && std.rt.cell_load_at<u64>(slot + 24u64) == port_type_hi<T>() {
+            return Option.Some(RootId { raw: i })
+        }
+        i += 1u32
+    }
+    Option.None
+}
+
+/// Borrows the pinned root `id` mutably. Traps when uninitialized, absent, or pinned as a
+/// different type; the value lives at a stable address for task and ISR access.
+pub fn with_root<T, R: ?Discard>(id: RootId, f: |mut T| -> R from {}) -> R {
+    let slot = port_root_slot(id.raw)
+    assert std.rt.cell_load_at<u64>(slot + 8u64) == 1u64
+    assert std.rt.cell_load_at<u64>(slot + 16u64) == port_type_lo<T>()
+    assert std.rt.cell_load_at<u64>(slot + 24u64) == port_type_hi<T>()
+    let s: [T] = port_root_slice_at<T>(slot)
+    assert s.len == 1u64
+    f(mut s[0])
+}
+
+// ---------------------------------------------------------------- contexts
+
+priv const PORT_CTX_ID_MASK: u32 = 0xFFu32;
+
+priv fn ctx_raw(id: u32, gen: u32) -> u32 { (gen << 8u32) | id }
+priv fn ctx_id(raw: u32) -> u32 { raw & PORT_CTX_ID_MASK }
+priv fn ctx_gen(raw: u32) -> u32 { raw >> 8u32 }
+
+priv fn port_ctx_slot(id: u32) -> u64 {
+    assert id >= 1u32 && id <= PORT_CTX_MAX
+    port_block_addr() + PORT_CTX_BASE + (id - 1u32).to_u64() * PORT_CTX_STRIDE
+}
+
+priv fn port_core_slot(core: u32) -> u64 {
+    assert core < 2u32
+    port_block_addr() + PORT_CURRENT_BASE + core.to_u64() * 4u64
+}
+
+priv fn port_deferred_slot(core: u32) -> u64 {
+    assert core < 2u32
+    port_block_addr() + PORT_DEFERRED_BASE + core.to_u64() * 4u64
+}
+
+fn port_current_raw() -> u32 {
+    let core = std.target.core_id()
+    let addr = port_core_slot(core)
+    let cur = std.rt.cell_load_at<u32>(addr)
+    if cur != 0u32 { return cur }
+    let boot = core + 1u32
+    std.rt.cell_store_at<u32>(addr, boot)
+    boot
+}
+
+/// Creates a task context with a 16-byte aligned internal-RAM stack and a compiler-owned start
+/// frame whose entry invokes `entry(arg)`; a returning task halts via `std.port.halt`.
+pub fn context_create(entry: fn(u32) -> (), arg: u32, stack_size_bytes: u32) -> ContextId {
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    let aligned_size: u32 = if stack_size_bytes < 1024u32 { 1024u32 } else { (stack_size_bytes + 15u32) & 0xFFFF_FFF0u32 }
+    let id: u32 = PORT_CTX_FIRST_USER
+    while id <= PORT_CTX_MAX {
+        let slot = port_ctx_slot(id)
+        if std.rt.cell_load_at<u32>(slot + 12u64) == 0u32 {
+            let base64 = std.rt.rt_alloc(aligned_size.to_u64())
+            assert base64 != 0u64
+            let base = base64.to_u32()
+            let top = (base + aligned_size) & 0xFFFF_FFF0u32
+            // Paint the free stack with a 0xA5 watermark below the 208-byte
+            // compiler start frame so stack high-water marks can be scanned.
+            // Runs under the context-create interrupt mask (creation-time only).
+            let paint_end = top - 208u32
+            let paint = base
+            while paint + 4u32 <= paint_end {
+                std.rt.cell_store_at<u32>(paint.to_u64(), 0xA5A5_A5A5u32)
+                paint += 4u32
+            }
+            let code = port_fn_addr(entry)
+            let sp = std.target.context_prepare(top, port_trampoline_addr(), slot.to_u32(), 0u32)
+            std.rt.cell_store_at<u32>(slot + 0u64, sp)
+            std.rt.cell_store_at<u32>(slot + 4u64, base)
+            std.rt.cell_store_at<u32>(slot + 8u64, aligned_size)
+            std.rt.cell_store_at<u32>(slot + 16u64, code)
+            std.rt.cell_store_at<u32>(slot + 20u64, arg)
+            std.rt.cell_store_at<u32>(slot + 24u64, 0u32)
+            let gen = std.rt.cell_load_at<u32>(slot + 28u64) + 1u32
+            std.rt.cell_store_at<u32>(slot + 28u64, gen)
+            std.rt.cell_store_at<u32>(slot + 12u64, 1u32)
+            return ContextId { raw: ctx_raw(id, gen) }
+        }
+        id += 1u32
+    }
+    assert false
+    ContextId { raw: 0u32 }
+}
+
+/// Saves the current context and restores `to`; returns when this context is resumed.
+pub fn context_switch(to: ContextId) {
+    assert !in_isr()
+    let raw = to.raw
+    let target_id = ctx_id(raw)
+    let gen = ctx_gen(raw)
+    assert target_id >= 1u32 && target_id <= PORT_CTX_MAX
+    let tslot = port_ctx_slot(target_id)
+    if target_id >= PORT_CTX_FIRST_USER {
+        assert std.rt.cell_load_at<u32>(tslot + 12u64) == 1u32
+        assert std.rt.cell_load_at<u32>(tslot + 28u64) == gen
+    } else {
+        assert raw == target_id
+    }
+    assert std.rt.cell_load_at<u32>(tslot + 0u64) != 0u32
+    let core = std.target.core_id()
+    let other = core ^ 1u32
+    assert std.rt.cell_load_at<u32>(port_core_slot(other)) != raw
+    assert std.rt.cell_load_at<u32>(port_deferred_slot(other)) != raw
+    let cur = port_current_raw()
+    if cur == raw { return }
+    let saved = interrupt_save()
+    // The syscall exception entry saves this task's full frame into its context slot and restores
+    // the target context at exception exit; execution resumes here when this task is scheduled
+    // again.
+    std.rt.cell_store_at<u32>(port_deferred_slot(core), raw)
+    std.target.syscall()
+    interrupt_restore(saved)
+}
+
+pub fn context_current() -> ContextId { ContextId { raw: port_current_raw() } }
+
+/// Returns the (base, size_bytes) of a live user context's stack, or None.
+pub fn context_stack_bounds(id: ContextId) -> Option<(u32, u32)> {
+    let target_id = ctx_id(id.raw)
+    if target_id < PORT_CTX_FIRST_USER || target_id > PORT_CTX_MAX { return Option.None }
+    let slot = port_ctx_slot(target_id)
+    if std.rt.cell_load_at<u32>(slot + 12u64) == 0u32 { return Option.None }
+    let base = std.rt.cell_load_at<u32>(slot + 4u64)
+    let size = std.rt.cell_load_at<u32>(slot + 8u64)
+    Option.Some((base, size))
+}
+
+/// Scans the 0xA5 stack watermark from the base upward and returns the unused
+/// bytes remaining, or None for an invalid/destroyed context.
+pub fn context_stack_unused_bytes(id: ContextId) -> Option<u32> {
+    match context_stack_bounds(id) {
+        Option.Some((base, size)) => {
+            let end64 = base.to_u64() + size.to_u64()
+            let addr = base.to_u64()
+            while addr + 4u64 <= end64 && std.rt.cell_load_at<u32>(addr) == 0xA5A5_A5A5u32 {
+                addr += 4u64
+            }
+            Option.Some((end64 - addr).to_u32())
+        }
+        Option.None => Option.None,
+    }
+}
+
+/// Requests a switch to `to` at ISR exit. From task context it switches immediately.
+pub fn context_request_switch_from_isr(to: ContextId) {
+    let target_id = ctx_id(to.raw)
+    assert target_id >= 1u32 && target_id <= PORT_CTX_MAX
+    if !std.port.in_isr() { std.port.context_switch(to); return }
+    let core = std.target.core_id()
+    std.rt.cell_store_at<u32>(port_deferred_slot(core), to.raw)
+}
+
+/// Releases a finished context's stack and table slot. Traps for bootstrap/current/unknown ids.
+pub fn context_destroy(id: ContextId) {
+    let raw = id.raw
+    let target_id = ctx_id(raw)
+    let gen = ctx_gen(raw)
+    assert target_id >= PORT_CTX_FIRST_USER && target_id <= PORT_CTX_MAX
+    let saved = interrupt_save()
+    defer { interrupt_restore(saved) }
+    let slot = port_ctx_slot(target_id)
+    assert std.rt.cell_load_at<u32>(slot + 12u64) == 1u32
+    assert std.rt.cell_load_at<u32>(slot + 28u64) == gen
+    assert std.rt.cell_load_at<u32>(port_core_slot(0u32)) != raw
+    assert std.rt.cell_load_at<u32>(port_core_slot(1u32)) != raw
+    assert std.rt.cell_load_at<u32>(port_deferred_slot(0u32)) != raw
+    assert std.rt.cell_load_at<u32>(port_deferred_slot(1u32)) != raw
+    let base = std.rt.cell_load_at<u32>(slot + 4u64)
+    std.rt.rt_free(base.to_u64())
+    let z: u32 = 0u32
+    let off: u64 = 0u64
+    while off < 32u64 {
+        std.rt.cell_store_at<u32>(slot + off, if off == 28u64 { gen } else { z })
+        off += 4u64
+    }
+}
+
+// ---------------------------------------------------------------- IRQ registration and tick
+
+priv fn port_irq_slot(core: u32, source: u32) -> u64 {
+    assert core < 2u32 && source < 32u32
+    port_block_addr() + PORT_IRQ_BASE + core.to_u64() * PORT_IRQ_CORE_STRIDE + source.to_u64() * PORT_IRQ_STRIDE
+}
+
+pub fn irq_register(source: u32, priority: u32, handler: fn(u32) -> ()) -> bool {
+    if source >= 32u32 { return false }
+    let core = std.target.core_id()
+    let slot = port_irq_slot(core, source)
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    let code = port_handler_addr(handler)
+    std.rt.cell_store_at<u32>(slot + 0u64, priority)
+    std.rt.cell_store_at<u32>(slot + 4u64, code)
+    std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
+    true
+}
+
+pub fn irq_unregister(source: u32) {
+    if source >= 32u32 { return }
+    let slot = port_irq_slot(std.target.core_id(), source)
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    std.rt.cell_store_at<u32>(slot + 0u64, 0u32)
+    std.rt.cell_store_at<u32>(slot + 4u64, 0u32)
+    std.rt.cell_store_at<u32>(slot + 8u64, 0u32)
+}
+
+pub fn irq_enable(source: u32) {
+    if source >= 32u32 { return }
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    let mask = 1u32 << source.to_u8().to_u32()
+    let en = std.target.special_read(.Intenable)
+    std.target.special_write(.Intenable, en | mask)
+}
+
+pub fn irq_disable(source: u32) {
+    if source >= 32u32 { return }
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    let mask = 1u32 << source.to_u8().to_u32()
+    let en = std.target.special_read(.Intenable)
+    std.target.special_write(.Intenable, en & (mask ^ 0xFFFF_FFFFu32))
+}
+
+pub fn irq_clear_pending(source: u32) {
+    if source >= 32u32 { return }
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    std.target.special_write(.Intclear, 1u32 << source.to_u8().to_u32())
+}
+
+// Fixed tick clock reference used for CCOMPARE programming; the runtime/boot configures CPU
+// clock to 240 MHz on ESP32-S3. cycle_count() lets the port catch up across clock changes.
+priv const PORT_TICK_HZ: u64 = 240_000_000u64;
+
+priv const PORT_TICK_IRQ_CORE0: u32 = 6u32;
+priv const PORT_TICK_IRQ_CORE1: u32 = 15u32;
+priv const PORT_CROSSCORE_IRQ: u32 = 0u32;
+priv const PORT_INTERRUPT_BASE: u64 = 0x600C_2000u64;
+priv const PORT_INTERRUPT_CORE_STRIDE: u64 = 0x800u64;
+priv const PORT_FROM_CPU_SOURCE_CORE0: u64 = 79u64;
+priv const PORT_FROM_CPU_SOURCE_CORE1: u64 = 80u64;
+priv const PORT_FROM_CPU0_REG: u64 = 0x600C_0030u64;
+
+/// Programs the local core's CCOMPARE tick (CCOMPARE0/CPU IRQ 6 and level-1 vector on core 0;
+/// CCOMPARE1/CPU IRQ 15 and level-3 vector on core 1) and enables its INTENABLE bit. Must be
+/// called on `core`; returns false for an invalid core, `hz == 0`, an out-of-range period, or a
+/// mismatch with the current core.
+pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
+    if core >= 2u32 || hz == 0u32 { return false }
+    if core != std.target.core_id() { return false }
+    let period64 = PORT_TICK_HZ / hz.to_u64()
+    if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return false }
+    let period = period64.to_u32()
+    let source: u32 = if core == 0u32 { PORT_TICK_IRQ_CORE0 } else { PORT_TICK_IRQ_CORE1 }
+    let tslot = port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    std.rt.cell_store_at<u32>(tslot + 0u64, port_nullary_addr(handler))
+    std.rt.cell_store_at<u32>(tslot + 4u64, period)
+    std.rt.cell_store_at<u32>(tslot + 8u64, 1u32)
+    let next = std.target.special_read(.Ccount) + period
+    if core == 0u32 {
+        std.target.special_write(.Ccompare0, next)
+    } else {
+        std.target.special_write(.Ccompare1, next)
+    }
+    let mask = 1u32 << source.to_u8().to_u32()
+    std.target.special_write(.Intclear, mask)
+    std.target.special_write(.Intenable, std.target.special_read(.Intenable) | mask)
+    true
+}
+
+pub fn tick_timer_stop(core: u32) {
+    if core >= 2u32 { return }
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    let tslot = port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
+    std.rt.cell_store_at<u32>(tslot + 0u64, 0u32)
+    std.rt.cell_store_at<u32>(tslot + 4u64, 0u32)
+    std.rt.cell_store_at<u32>(tslot + 8u64, 0u32)
+    let source: u32 = if core == 0u32 { PORT_TICK_IRQ_CORE0 } else { PORT_TICK_IRQ_CORE1 }
+    let mask = 1u32 << source.to_u8().to_u32()
+    std.target.special_write(.Intenable, std.target.special_read(.Intenable) & (mask ^ 0xFFFF_FFFFu32))
+}
+
+/// Sends an inter-processor yield request to `core` by setting the ESP32-S3 FROM_CPU software
+/// interrupt for that core (source 79 for core 0, 80 for core 1, routed to CPU interrupt 0).
+/// Returns false for an invalid core or when no cross-core handler is registered on that core.
+pub fn send_crosscore_yield(core: u32) -> bool {
+    if core >= 2u32 { return false }
+    let slot = port_block_addr() + PORT_TICK_BASE + 32u64 + core.to_u64() * 16u64
+    if std.rt.cell_load_at<u32>(slot + 4u64) == 0u32 { return false }
+    std.hw.mmio_write32(PORT_FROM_CPU0_REG + core.to_u64() * 4u64, 1u32)
+    std.port.fence()
+    true
+}
+
+/// Registers `handler` as this core's cross-core yield handler, routes this core's FROM_CPU
+/// source (79 on core 0, 80 on core 1) to CPU interrupt 0 in the core's interrupt matrix, and
+/// enables CPU interrupt 0.
+pub fn register_crosscore_handler(handler: fn() -> ()) {
+    let core = std.target.core_id()
+    if core >= 2u32 { return }
+    let slot = port_block_addr() + PORT_TICK_BASE + 32u64 + core.to_u64() * 16u64
+    let saved = std.port.interrupt_save()
+    defer { std.port.interrupt_restore(saved) }
+    std.rt.cell_store_at<u32>(slot + 0u64, port_nullary_addr(handler))
+    std.rt.cell_store_at<u32>(slot + 4u64, 1u32)
+    let source: u64 = if core == 0u32 { PORT_FROM_CPU_SOURCE_CORE0 } else { PORT_FROM_CPU_SOURCE_CORE1 }
+    let matrix_off: u64 = if core == 0u32 { 0u64 } else { PORT_INTERRUPT_CORE_STRIDE }
+    let matrix = PORT_INTERRUPT_BASE + matrix_off
+    std.hw.mmio_write32(matrix + source * 4u64, PORT_CROSSCORE_IRQ)
+    let reg = PORT_FROM_CPU0_REG + core.to_u64() * 4u64
+    std.hw.mmio_write32(reg, 0u32)
+    let mask = 1u32 << PORT_CROSSCORE_IRQ.to_u8().to_u32()
+    std.target.special_write(.Intclear, mask)
+    std.target.special_write(.Intenable, std.target.special_read(.Intenable) | mask)
+    std.port.fence()
+}
+
+/// Releases APPCPU (core 1) from reset to run `entry` on its own runtime-provided DRAM stack with
+/// VECBASE, CPENABLE, and interrupt masking installed. Must be called from core 0; returns false
+/// on core 1 or if core 1 was already started. `entry` must not return (start the scheduler and
+/// switch to a task); a returning entry has no valid return path.
+pub fn start_core1(entry: fn() -> ()) -> bool {
+    if std.target.core_id() != 0u32 { return false }
+    std.target.start_core1(entry)
+}

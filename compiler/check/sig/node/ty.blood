@@ -319,6 +319,13 @@ pub fn sn_want_holds(want: blood.intrinsics.Want, deps: blood.Sigs, types: blood
             _ => false
         }
         blood.intrinsics.Want.ResultUnitT => sn_result_unit_holds(deps, types, mut elem, node)
+        blood.intrinsics.Want.Fn => match node {
+            blood.TyNode.Fn { params: p, ret: r } => blood.Ordinal.index(r) < types.nodes.len() && types.nodes[blood.Ordinal.index(r)] is blood.TyNode.Unit && for sp in p {
+                if blood.Ordinal.index(sp.ty) >= types.nodes.len() { break false }
+                if !(types.nodes[blood.Ordinal.index(sp.ty)] is blood.TyNode.Int { signed: false, bits: 32 }) { break false }
+            } else { true }
+            _ => false
+        }
     }
 }
 

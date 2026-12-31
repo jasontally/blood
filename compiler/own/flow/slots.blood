@@ -998,6 +998,10 @@ priv fn flow_sigma(
 ) -> Vec<u64> {
     let w = cur.origins.word_stride.to_u64()
     let out = Vec.filled(w, 0u64)
+    if source is blood.OriginSource.Pinned {
+        if flow_pinned_loan(loans, id, row_kind) is Option.Some(lid) { own_set(mut out, 0, blood.Ordinal.index(lid)) }
+        return out
+    }
     if source is blood.OriginSource.CopiedReadOnly {
         if flow_copied_read_only(loans, id) is .Some(lid) { own_set(mut out, 0, blood.Ordinal.index(lid)) }
         return out

@@ -443,6 +443,7 @@ priv fn sg_source_bucket(x: blood.OriginSource) -> (u8, u32) {
         blood.OriginSource.CallableEnv { input, .. } => (3u8, input)
         blood.OriginSource.ScopedService { slot } => (4u8, slot.to_u32())
         blood.OriginSource.CopiedReadOnly => (5u8, 0u32)
+        blood.OriginSource.Pinned => (6u8, 0u32)
     }
 }
 
@@ -459,6 +460,7 @@ priv fn push_source_root(mut raw: Vec<blood.OriginSource>, x: blood.OriginSource
         .CallableEnv { input, .. } => raw.push(.CallableEnv { input, steps: [] })
         .ScopedService { slot } => raw.push(.ScopedService { slot })
         .CopiedReadOnly => raw.push(.CopiedReadOnly)
+        .Pinned => raw.push(.Pinned)
     }
 }
 
@@ -579,7 +581,7 @@ priv fn sg_widen_sources_in(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMem
                     sg_note_source(mut out, x)
                 }
             }
-            blood.OriginSource.ScopedService { .. } | blood.OriginSource.CopiedReadOnly => sg_note_source(mut out, x)
+            blood.OriginSource.ScopedService { .. } | blood.OriginSource.CopiedReadOnly | blood.OriginSource.Pinned => sg_note_source(mut out, x)
         }
     }
     if collapse_cap && widened && out.len() > MAX_VIEW_PATHS { sg_collapse_sources(mut out) }

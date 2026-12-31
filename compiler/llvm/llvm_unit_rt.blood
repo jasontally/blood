@@ -360,6 +360,14 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     if target_is_freestanding(target) {
         return match target {
             LlvmTarget.Wasm32Unknown => rt.emit_wasm_rt_ir()?
+            LlvmTarget.Esp32s3 => {
+                // The Espressif Xtensa backend drops functions left at LLVM `private` linkage
+                // from the object, so the Xtensa runtime uses `internal` for module-local helpers.
+                // Only definition lines are rewritten; `private global` data stays private (the
+                // Xtensa backend keeps those, verified on hardware). Ceiling: a new private global
+                // that must be visible to the linker needs the same treatment.
+                std.text.replace(rt.emit_xtensa_rt_ir()?, "\ndefine private ", "\ndefine internal ")
+            }
             _ => fail BodyGap { reason: "no freestanding page source for target ${rt.target}" }
         }
     }

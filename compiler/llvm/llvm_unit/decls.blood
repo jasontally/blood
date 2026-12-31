@@ -680,9 +680,12 @@ priv fn format_unit_attr_row(group: u16, unwind: UnitUnwind, target: LlvmTarget,
     let eff_unwind: UnitUnwind = if locate_line_tables(mode) && unwind is UnitUnwind.None { UnitUnwind.Tables } else { unwind }
     let san: str = match sanitizer.ir_attr() { .Some(attr) => " ${attr}", .None => "" }
     let fp: str = if mode is LocateMode.Profile || sanitizer.requires_frame_pointer() { "all" } else { "non-leaf" }
+    // The Espressif Xtensa backend uses a7 as its frame pointer, which is also the last incoming
+    // argument register; omit frame pointers there so six-argument calls are not clobbered.
+    let fp_attr: str = if target is LlvmTarget.Esp32s3 { "" } else { " \"frame-pointer\"=\"${fp}\"" }
     let probe = unit_stack_probe_attrs(target)
     let suffix = target_cpu_attr_suffix(target_attrs)
-    EmitRow { kind: RowKind.Named, key: "attributes #${group}", text: "attributes #${group} = { ${unit_unwind_words(eff_unwind)}${san} \"frame-pointer\"=\"${fp}\" ${UNIT_ATTR_FP_MATH}${probe}${suffix}${extra_attrs} }\n" }
+    EmitRow { kind: RowKind.Named, key: "attributes #${group}", text: "attributes #${group} = { ${unit_unwind_words(eff_unwind)}${san}${fp_attr} ${UNIT_ATTR_FP_MATH}${probe}${suffix}${extra_attrs} }\n" }
 }
 
 priv fn push_unit_attr_rows(mut rows: Vec<EmitRow>, unwind: UnitUnwind, target: LlvmTarget, mode: LocateMode, target_attrs: TargetCpuAttrs, sanitizer: Sanitizer) {

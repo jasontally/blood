@@ -623,7 +623,7 @@ priv fn write_mutex_unwind(mut out: str, link: str, target: LlvmTarget) {
             out.push(DECL_FUTEX_WAKE_BY_ADDRESS_ALL_LINE)
             out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %p = inttoptr i64 %a to ptr\n  call void @WakeByAddressAll(ptr %p)\n  ret void\n}\n\n")
         }
-        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
+        LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Esp32s3 => {
             out.push("define internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
         }
         .Aarch64Linux | .Aarch64Android => push_futex_syscall_wake_all(mut out, target, "98")
@@ -746,7 +746,7 @@ priv fn write_hot_unwind(mut out: str, link: str, target: LlvmTarget) {
     let w_taken = std.hot.HOT_LEASE_NODE_TAKEN / 8u64
     let w_depth = std.hot.HOT_LEASE_NODE_DEPTH / 8u64
     let owner_off = std.hot.HOT_SLOT_OWNER_OFF
-    let publish = if target_is_wasm(target) {
+    let publish = if target_is_wasm(target) || target_is_bare_metal(target) {
         "store atomic i64 %tak, ptr %ep release, align 8"
     } else {
         "%cx = cmpxchg ptr %ep, i64 %exp, i64 %tak release monotonic, align 8"

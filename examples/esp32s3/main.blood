@@ -1,0 +1,36 @@
+/// Bare-metal Xtensa ESP32-S3 self-test: heap/Vec, 32-bit integer work, and a C-callable export.
+///
+/// Build a standalone ELF (needs Espressif esp-clang):
+///   blood build --target esp32s3 examples/esp32s3 -o /tmp/xt32demo.elf
+/// Or embed as a static library for ESP-IDF:
+///   blood build --target esp32s3 --emit staticlib --emit-header /tmp/xt32demo.h examples/esp32s3 -o /tmp/libxt32demo.a
+namespace xt32demo;
+
+priv fn add_impl(a: u32, b: u32) -> u32 { a + b }
+
+@export("xt32_add")
+pub fn add(a: u32, b: u32) -> u32 { add_impl(a, b) }
+
+priv fn check_heap_and_vec() -> bool {
+    let xs: Vec<u32> = []
+    for i in 1u32..17u32 {
+        xs.push(i * i)
+    }
+    let sum: u32 = 0u32
+    for v in xs { sum += v }
+    // 16 * 17 * 33 / 6 = 1496
+    xs.len() == 16u64 && sum == 1496u32
+}
+
+priv fn check_integer() -> bool {
+    let a: u32 = 0x1234_5678u32
+    let b: u32 = 0x0000_00F0u32
+    let x = (a ^ b) + (a >> 4u32) - (b << 2u32)
+    let q = x / 7u32
+    let r = x % 7u32
+    q * 7u32 + r == x && add_impl(20u32, 22u32) == 42u32
+}
+
+pub fn main() -> u8 {
+    if check_heap_and_vec() && check_integer() { 0u8 } else { 1u8 }
+}

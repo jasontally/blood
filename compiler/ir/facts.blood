@@ -102,6 +102,7 @@ pub enum OriginSource {
     TypeSlot { slot: u32, steps: Vec<PathStep> }
     CallableEnv { input: u32, steps: Vec<PathStep> }
     ScopedService { slot: u16 }
+    Pinned
     Held { input: u32, steps: Vec<PathStep> }
     CopiedReadOnly
 }

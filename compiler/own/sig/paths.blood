@@ -264,6 +264,7 @@ priv fn sg_note_sources(mut srcs: Vec<blood.OriginSource>, more: Vec<blood.Origi
     let call_envs: Vec<blood.ParamPath> = []
     let services: Vec<u16> = []
     let read_only = srcs.contains(blood.OriginSource.CopiedReadOnly) || more.contains(blood.OriginSource.CopiedReadOnly)
+    let pinned = srcs.contains(blood.OriginSource.Pinned) || more.contains(blood.OriginSource.Pinned)
     for x in srcs { sg_sort_source(x, mut storage, mut held, mut type_slots, mut call_envs, mut services) }
     for x in more { sg_sort_source(x, mut storage, mut held, mut type_slots, mut call_envs, mut services) }
     sg_canonicalize_storage(mut storage, mut held)
@@ -278,6 +279,7 @@ priv fn sg_note_sources(mut srcs: Vec<blood.OriginSource>, more: Vec<blood.Origi
     for p in type_slots { out.push(blood.OriginSource.TypeSlot { slot: p.input, steps: p.steps.clone() }) }
     for p in call_envs { out.push(blood.OriginSource.CallableEnv { input: p.input, steps: p.steps.clone() }) }
     for sl in services { out.push(blood.OriginSource.ScopedService { slot: sl }) }
+    if pinned { out.push(blood.OriginSource.Pinned) }
     if read_only { out.push(blood.OriginSource.CopiedReadOnly) }
     srcs = out
 }
@@ -296,6 +298,7 @@ priv fn sg_sort_source(s: blood.OriginSource, mut storage: Vec<blood.ParamPath>,
         blood.OriginSource.CallableEnv { input, steps } => call_envs.push(blood.ParamPath { input, steps: steps.clone() })
         blood.OriginSource.ScopedService { slot } => services.push(slot)
         blood.OriginSource.CopiedReadOnly => ()
+        blood.OriginSource.Pinned => ()
     }
 }
 
