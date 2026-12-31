@@ -308,7 +308,7 @@ pub fn trampoline_for(mut rows: Vec<EmitRow>, m: BirModule, mut memo: EmitMemo, 
     let cb_uw_eh: bool = !embeds_eh && target_is_darwin(target) && apple_objc
     let unwind_eh: bool = embeds_eh || cb_uw_eh
     // Bare-metal RISC-V images have no host longjmp/trap recovery chain to link onto.
-    let mask_node: bool = !unwind_eh && !guard_jmp && (rt_mode is RtMode.HostExport || rt_mode is RtMode.Shared) && !target_is_wasm(target) && !target_is_riscv32(target)
+    let mask_node: bool = !unwind_eh && !guard_jmp && (rt_mode is RtMode.HostExport || rt_mode is RtMode.Shared) && !target_is_wasm(target) && !target_is_riscv(target)
     let (env_ty, _, _, res_ty, res_al): (str, u64, u64, str, u64) = cb_env_layout(m, mut memo, f, abi, cb)
     let t = Tramp { allocas: "", site_fn: memo_blame_symbol(m, memo, key)?, target }
     let head: str = ""

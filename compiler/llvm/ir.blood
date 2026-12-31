@@ -923,6 +923,8 @@ pub fn shard_layout(target: LlvmTarget) -> str {
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
         LlvmTarget.Esp32s3 => "e-m:e-p:32:32-i64:64-i128:128-n32",
         LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc => "e-m:e-p:32:32-i64:64-n32-S128",
+        LlvmTarget.Riscv64Imac | LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv =>
+            "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
     }
 }
 
@@ -946,7 +948,7 @@ pub fn target_header(target: LlvmTarget, triple: str) -> str {
 /// (such as DWARF debug info version flags). On RV32 ELF, emits the `target-abi` flag (`ilp32`
 /// or `ilp32f`) using metadata node `!90200` (outside DWARF and ObjC `!90100..90104` ranges).
 pub fn target_module_flags_ir(target: LlvmTarget, existing_flags: Option<str>) -> str {
-    if !target_is_riscv32(target) {
+    if !target_is_riscv(target) {
         return match existing_flags {
             Option.Some(ef) => ef.clone()
             Option.None => ""
@@ -1039,7 +1041,7 @@ priv const ELF_PIE_LEVEL_PAYLOAD: str = "!{i32 7, !\"PIE Level\", i32 2}"
 /// them so `Program` and `Library` builds cannot share an object.
 priv fn target_uses_elf_pie_flags(target: LlvmTarget, mode: RtMode) -> bool {
     target_profile(target).obj_format is .Elf && (mode is .Program || mode is .HostExport)
-        && !target_is_riscv32(target)
+        && !target_is_riscv(target)
 }
 
 /// Append ELF `PIC Level = 2` / `PIE Level = 2` module flags to a standalone runtime IR module
@@ -1081,7 +1083,7 @@ pub fn shard_add_elf_pie_flags(mut assembly: ShardAssembly, target: LlvmTarget, 
 /// modules carry the same ABI metadata as the standalone runtime. Merged with any existing module
 /// flags by [[shard_finish]]. No-op on other targets.
 pub fn shard_add_target_abi_flags(mut assembly: ShardAssembly, target: LlvmTarget) fails { BodyGap } {
-    if !target_is_riscv32(target) { return }
+    if !target_is_riscv(target) { return }
     let id = shard_next_free_md_id(assembly.rows, 90201)
     let key = "!$id"
     let abi = target_profile(target).llvm_abi()

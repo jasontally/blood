@@ -41,7 +41,7 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
         if ov == "" { return spec.default_cpu_flag() }
         return match spec.arch() {
             .X86_64 => .Some("-march=$ov"),
-            .Aarch64 | .Xtensa | .Riscv32 => .Some("-mcpu=$ov"),
+            .Aarch64 | .Xtensa | .Riscv32 | .Riscv64 => .Some("-mcpu=$ov"),
             .Wasm32 => .Some("-m$ov"),
         }
     }
@@ -161,11 +161,12 @@ priv fn target_forward_flags(p: compiler.TargetProfile) -> Vec<str> {
     if p.is_windows() { out.push(WINDOWS_UCRT_FLAG.clone()) }
     for f in REPRO_COMP_DIR_FLAGS { out.push(f.clone()) }
     if p.is_coff() { out.push(COFF_ZERO_TIMESTAMP_FLAG.clone()) }
-    if p.is_riscv32() {
+    if p.is_riscv32() || p.is_riscv64() {
         out.push("-march=${p.clang_march()}")
         out.push("-mabi=${p.llvm_abi()}")
         out.push("-ffunction-sections")
         out.push("-fdata-sections")
+        if p.is_riscv64() { out.push("-mcmodel=medany") }
     }
     out
 }
@@ -198,7 +199,7 @@ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>)
                     out.push(if is_gen { "-march=x86-64" } else { "-march=$cpu" })
                 }
                 .Aarch64 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
-                .Wasm32 | .Xtensa | .Riscv32 => return,
+                .Wasm32 | .Xtensa | .Riscv32 | .Riscv64 => return,
             }
             for feat: str in spec.features {
                 out.push("-Xclang")

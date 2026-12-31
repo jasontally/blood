@@ -205,6 +205,9 @@ pub enum LlvmTarget {
     Esp32s3,
     Riscv32Imac,
     Riscv32Imafc,
+    Riscv64Imac,
+    Riscv64Imafdc,
+    Riscv64Imafdcv,
 }
 
 /// The instruction set a target's emitted code runs on.
@@ -215,6 +218,7 @@ pub enum TargetArch {
     Wasm32,
     Xtensa,
     Riscv32,
+    Riscv64,
 }
 
 /// The canonical LLVM architecture token (`aarch64`, `x86_64`, `wasm32`).
@@ -225,6 +229,7 @@ pub fn TargetArch.llvm_name(a: TargetArch) -> str {
         TargetArch.Wasm32 => "wasm32",
         TargetArch.Xtensa => "xtensa",
         TargetArch.Riscv32 => "riscv32",
+        TargetArch.Riscv64 => "riscv64",
     }
 }
 
@@ -340,8 +345,8 @@ pub struct TargetProfile {
     endian: Endian,
 }
 
-/// All twenty-one machine profiles in canonical order, projected from [[TargetSpec.profile]].
-pub const TARGET_PROFILES: [TargetProfile; 21] = [
+/// All twenty-four machine profiles in canonical order, projected from [[TargetSpec.profile]].
+pub const TARGET_PROFILES: [TargetProfile; 24] = [
     target_profile(.Aarch64MacOs), target_profile(.X86_64MacOs),
     target_profile(.X86_64Linux), target_profile(.Aarch64Linux),
     target_profile(.X86_64Windows), target_profile(.Aarch64Windows),
@@ -354,6 +359,9 @@ pub const TARGET_PROFILES: [TargetProfile; 21] = [
     target_profile(.Esp32s3),
     target_profile(.Riscv32Imac),
     target_profile(.Riscv32Imafc),
+    target_profile(.Riscv64Imac),
+    target_profile(.Riscv64Imafdc),
+    target_profile(.Riscv64Imafdcv),
 ]
 
 /// The `TargetProfile` for `t`, projected via [[TargetSpec.profile]] with zero heap allocation.
@@ -386,6 +394,9 @@ priv fn target_names(t: LlvmTarget) -> (str, str) {
         LlvmTarget.Esp32s3 => ("esp32s3", "xtensa-esp32s3-unknown"),
         LlvmTarget.Riscv32Imac => ("riscv32imac", "riscv32imac-unknown-none-elf"),
         LlvmTarget.Riscv32Imafc => ("riscv32imafc", "riscv32imafc-unknown-none-elf"),
+        LlvmTarget.Riscv64Imac => ("riscv64imac", "riscv64imac-unknown-none-elf"),
+        LlvmTarget.Riscv64Imafdc => ("riscv64imafdc", "riscv64imafdc-unknown-none-elf"),
+        LlvmTarget.Riscv64Imafdcv => ("riscv64imafdcv", "riscv64imafdcv-unknown-none-elf"),
     }
 }
 
@@ -402,6 +413,7 @@ pub fn TargetProfile.llvm_triple(p: TargetProfile) -> str {
     match p.target {
         LlvmTarget.Esp32s3 => "xtensa-esp-unknown-elf",
         LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc => "riscv32-unknown-none-elf",
+        LlvmTarget.Riscv64Imac | LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv => "riscv64-unknown-none-elf",
         _ => p.triple(),
     }
 }
@@ -411,6 +423,7 @@ pub fn TargetProfile.llvm_cpu(p: TargetProfile) -> str {
     match p.target {
         LlvmTarget.Esp32s3 => "esp32s3",
         LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc => "generic-rv32",
+        LlvmTarget.Riscv64Imac | LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv => "generic-rv64",
         _ => "",
     }
 }
@@ -420,6 +433,9 @@ pub fn TargetProfile.llvm_features(p: TargetProfile) -> str {
     match p.target {
         LlvmTarget.Riscv32Imac => "+m,+a,+c",
         LlvmTarget.Riscv32Imafc => "+m,+a,+f,+c",
+        LlvmTarget.Riscv64Imac => "+m,+a,+c",
+        LlvmTarget.Riscv64Imafdc => "+m,+a,+f,+d,+c",
+        LlvmTarget.Riscv64Imafdcv => "+m,+a,+f,+d,+c,+v,+zvl128b",
         _ => "",
     }
 }
@@ -429,6 +445,8 @@ pub fn TargetProfile.llvm_abi(p: TargetProfile) -> str {
     match p.target {
         LlvmTarget.Riscv32Imac => "ilp32",
         LlvmTarget.Riscv32Imafc => "ilp32f",
+        LlvmTarget.Riscv64Imac => "lp64",
+        LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv => "lp64d",
         _ => "",
     }
 }
@@ -438,6 +456,9 @@ pub fn TargetProfile.clang_march(p: TargetProfile) -> str {
     match p.target {
         LlvmTarget.Riscv32Imac => "rv32imac",
         LlvmTarget.Riscv32Imafc => "rv32imafc",
+        LlvmTarget.Riscv64Imac => "rv64imac",
+        LlvmTarget.Riscv64Imafdc => "rv64imafdc",
+        LlvmTarget.Riscv64Imafdcv => "rv64imafdcv",
         _ => "",
     }
 }
@@ -449,6 +470,7 @@ pub fn compiler.llvm_ir_triple(target: LlvmTarget, raw: str) -> str {
     match target {
         LlvmTarget.Esp32s3 => "xtensa-esp32s3-unknown",
         LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc => "riscv32-unknown-none-elf",
+        LlvmTarget.Riscv64Imac | LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv => "riscv64-unknown-none-elf",
         _ => if raw != "" { raw.clone() } else { target_profile(target).llvm_triple() },
     }
 }
@@ -525,13 +547,32 @@ pub fn TargetProfile.is_bare_metal(p: TargetProfile) -> bool { p.os is TargetOsK
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.is_riscv32(p: TargetProfile) -> bool { p.arch is TargetArch.Riscv32 }
 
+/// Whether this target is 64-bit RISC-V.
+@budget(max_heap_allocs: 0)
+pub fn TargetProfile.is_riscv64(p: TargetProfile) -> bool { p.arch is TargetArch.Riscv64 }
+
 /// Whether this target has hardware single-precision floating-point (`F` extension / `ilp32f`).
 @budget(max_heap_allocs: 0)
 pub fn TargetProfile.has_hard_float_f32(p: TargetProfile) -> bool {
     match p.target {
-        LlvmTarget.Riscv32Imac => false,
+        LlvmTarget.Riscv32Imac | LlvmTarget.Riscv64Imac => false,
         _ => true,
     }
+}
+
+/// Whether this target has hardware double-precision floating-point (`D` extension / `lp64d`).
+@budget(max_heap_allocs: 0)
+pub fn TargetProfile.has_hard_float_f64(p: TargetProfile) -> bool {
+    match p.target {
+        LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv => true,
+        _ => false,
+    }
+}
+
+/// Whether this target has the RISC-V vector extension (`V` 1.0).
+@budget(max_heap_allocs: 0)
+pub fn TargetProfile.has_vector_v(p: TargetProfile) -> bool {
+    p.target is LlvmTarget.Riscv64Imafdcv
 }
 
 /// Whether this target is freestanding (no host OS libc; emits the freestanding runtime unit).
@@ -588,6 +629,14 @@ pub fn compiler.target_is_xtensa(t: LlvmTarget) -> bool { target_profile(t).arch
 /// Whether `t` emits 32-bit RISC-V code.
 @budget(max_heap_allocs: 0)
 pub fn compiler.target_is_riscv32(t: LlvmTarget) -> bool { target_profile(t).is_riscv32() }
+
+/// Whether `t` emits 64-bit RISC-V code.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_is_riscv64(t: LlvmTarget) -> bool { target_profile(t).is_riscv64() }
+
+/// Whether `t` emits any RISC-V code.
+@budget(max_heap_allocs: 0)
+pub fn compiler.target_is_riscv(t: LlvmTarget) -> bool { target_profile(t).arch is TargetArch.Riscv32 || target_profile(t).arch is TargetArch.Riscv64 }
 
 /// Whether `t` is freestanding (no host OS libc).
 @budget(max_heap_allocs: 0)
@@ -663,7 +712,7 @@ pub enum DarwinTarget { MacOs(NativeArch), App(AppleApp) }
 pub enum WasmEnv { Freestanding, WasiP1 }
 
 /// Closed, valid-by-construction compilation target.
-/// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32 + 1 Xtensa + 2 RV32 = 23.
+/// Exact cardinality: 2 macOS + 9 Apple app + 4 Linux + 2 Windows + 1 Android + 2 Wasm32 + 1 Xtensa + 2 RV32 + 3 RV64 = 26.
 @derive(std.Eq, std.Ord, std.Show, bind.Pack, Copy)
 pub enum TargetSpec {
     Darwin(DarwinTarget),
@@ -674,11 +723,14 @@ pub enum TargetSpec {
     Esp32s3,
     Riscv32Imac,
     Riscv32Imafc,
+    Riscv64Imac,
+    Riscv64Imafdc,
+    Riscv64Imafdcv,
 }
 
 impl std.Hash for TargetSpec {
     fn hash(s: TargetSpec) -> u64 {
-        // Hash the flat (llvm_target, env) pair so all 23 targets stay distinct.
+        // Hash the flat (llvm_target, env) pair so all 26 targets stay distinct.
         std.Hash.hash((s.llvm_target(), s.env()))
     }
 }
@@ -719,6 +771,9 @@ pub fn TargetSpec.from_llvm(t: LlvmTarget) -> TargetSpec {
         .Esp32s3 => .Esp32s3,
         .Riscv32Imac => .Riscv32Imac,
         .Riscv32Imafc => .Riscv32Imafc,
+        .Riscv64Imac => .Riscv64Imac,
+        .Riscv64Imafdc => .Riscv64Imafdc,
+        .Riscv64Imafdcv => .Riscv64Imafdcv,
     }
 }
 
@@ -746,6 +801,9 @@ pub fn TargetSpec.llvm_target(s: TargetSpec) -> LlvmTarget {
         .Esp32s3 => .Esp32s3,
         .Riscv32Imac => .Riscv32Imac,
         .Riscv32Imafc => .Riscv32Imafc,
+        .Riscv64Imac => .Riscv64Imac,
+        .Riscv64Imafdc => .Riscv64Imafdc,
+        .Riscv64Imafdcv => .Riscv64Imafdcv,
     }
 }
 
@@ -760,6 +818,7 @@ pub fn TargetSpec.arch(s: TargetSpec) -> TargetArch {
         .Wasm32 => .Wasm32,
         .Esp32s3 => .Xtensa,
         .Riscv32Imac | .Riscv32Imafc => .Riscv32,
+        .Riscv64Imac | .Riscv64Imafdc | .Riscv64Imafdcv => .Riscv64,
     }
 }
 
@@ -770,7 +829,7 @@ pub fn TargetSpec.obj_format(s: TargetSpec) -> ObjFormat {
         .Linux | .Android => .Elf,
         .Windows => .Coff,
         .Wasm32 => .Wasm,
-        .Esp32s3 | .Riscv32Imac | .Riscv32Imafc => .Elf,
+        .Esp32s3 | .Riscv32Imac | .Riscv32Imafc | .Riscv64Imac | .Riscv64Imafdc | .Riscv64Imafdcv => .Elf,
     }
 }
 
@@ -784,7 +843,7 @@ priv fn TargetSpec.errno(s: TargetSpec) -> ErrnoKind {
         .Wasm32(.WasiP1) => .WasiWeakLocation,
         .Wasm32(.Freestanding) => .FreestandingStub,
         .Esp32s3 => .GlibcLocation,
-        .Riscv32Imac | .Riscv32Imafc => .FreestandingStub,
+        .Riscv32Imac | .Riscv32Imafc | .Riscv64Imac | .Riscv64Imafdc | .Riscv64Imafdcv => .FreestandingStub,
     }
 }
 
@@ -797,7 +856,7 @@ pub fn TargetSpec.env(s: TargetSpec) -> ParsedEnv {
         .Windows => .Msvc,
         .Android => .Android,
         .Wasm32 => .Wasm,
-        .Esp32s3 | .Riscv32Imac | .Riscv32Imafc => .Elf,
+        .Esp32s3 | .Riscv32Imac | .Riscv32Imafc | .Riscv64Imac | .Riscv64Imafdc | .Riscv64Imafdcv => .Elf,
     }
 }
 
@@ -817,6 +876,9 @@ pub fn TargetSpec.default_cpu_flag(s: TargetSpec) -> Option<str> {
         .Esp32s3 => .Some("-mcpu=esp32s3"),
         .Riscv32Imac => .Some("-march=rv32imac"),
         .Riscv32Imafc => .Some("-march=rv32imafc"),
+        .Riscv64Imac => .Some("-march=rv64imac"),
+        .Riscv64Imafdc => .Some("-march=rv64imafdc"),
+        .Riscv64Imafdcv => .Some("-march=rv64imafdcv"),
     }
 }
 
@@ -838,7 +900,7 @@ priv fn apple_app_os(app: AppleApp) -> TargetOsKind {
 /// The `TargetProfile` for `s`, projected directly with zero heap allocation.
 pub fn TargetSpec.profile(s: TargetSpec) -> TargetProfile {
     let arch = s.arch()
-    let ptr_width: PtrWidth = match arch { .Aarch64 | .X86_64 => .B64, .Wasm32 | .Xtensa | .Riscv32 => .B32 }
+    let ptr_width: PtrWidth = match arch { .Aarch64 | .X86_64 | .Riscv64 => .B64, .Wasm32 | .Xtensa | .Riscv32 => .B32 }
     let (os, c_abi, c_narrow_int_ext, c_bool_ext, weak_strategy, blame_section): (
         TargetOsKind, CAbi, CNarrowIntExt, CBoolExt, WeakStrategy, BlameSection,
     ) = match s {
@@ -868,6 +930,10 @@ pub fn TargetSpec.profile(s: TargetSpec) -> TargetProfile {
             (.None, .Riscv32Ilp32, .SignZeroExt, .ZeroExt, .ElfComdat, .Omitted),
         .Riscv32Imafc =>
             (.None, .Riscv32Ilp32f, .SignZeroExt, .ZeroExt, .ElfComdat, .Omitted),
+        .Riscv64Imac =>
+            (.None, .Riscv64Lp64, .SignZeroExt, .ZeroExt, .ElfComdat, .Omitted),
+        .Riscv64Imafdc | .Riscv64Imafdcv =>
+            (.None, .Riscv64Lp64d, .SignZeroExt, .ZeroExt, .ElfComdat, .Omitted),
     }
     TargetProfile {
         target: s.llvm_target(), arch, os, ptr_width, c_abi, c_narrow_int_ext, c_bool_ext,
@@ -881,7 +947,8 @@ pub fn TargetSpec.triple(s: TargetSpec) -> str {
     match s {
         .Linux { arch: .X86_64, libc: .Musl } => "x86_64-unknown-linux-musl",
         .Linux { arch: .Aarch64, libc: .Musl } => "aarch64-unknown-linux-musl",
-        .Linux { libc: .Gnu, .. } | .Darwin | .Windows | .Android | .Wasm32 | .Esp32s3 | .Riscv32Imac | .Riscv32Imafc =>
+        .Linux { libc: .Gnu, .. } | .Darwin | .Windows | .Android | .Wasm32 | .Esp32s3
+        | .Riscv32Imac | .Riscv32Imafc | .Riscv64Imac | .Riscv64Imafdc | .Riscv64Imafdcv =>
             target_names(s.llvm_target()).1,
     }
 }
@@ -931,6 +998,8 @@ priv fn triple_arch_named(part: str) -> Option<TargetArch> {
         .Some(TargetArch.Xtensa)
     } else if part == "riscv32" || part == "riscv32imac" || part == "riscv32imafc" {
         .Some(TargetArch.Riscv32)
+    } else if part == "riscv64" || part == "riscv64imac" || part == "riscv64imafdc" || part == "riscv64imafdcv" {
+        .Some(TargetArch.Riscv64)
     } else {
         .None
     }
@@ -1108,8 +1177,15 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
     let .Some(arch) = triple_arch_named(parts[0]) else { return .Err(.Unrecognized) }
     let want_riscv_imac = parts[0] == "riscv32imac"
     let want_riscv_imafc = parts[0] == "riscv32imafc"
+    let want_rv64_imac = parts[0] == "riscv64imac"
+    let want_rv64_imafdc = parts[0] == "riscv64imafdc"
+    let want_rv64_imafdcv = parts[0] == "riscv64imafdcv"
     if arch is TargetArch.Riscv32 && !want_riscv_imac && !want_riscv_imafc {
         // An ABI-less `riscv32-...` triple does not pick between ilp32 and ilp32f.
+        return .Err(.Unrecognized)
+    }
+    if arch is TargetArch.Riscv64 && !want_rv64_imac && !want_rv64_imafdc && !want_rv64_imafdcv {
+        // An ABI-less `riscv64-...` triple does not pick between imac, imafdc, and imafdcv.
         return .Err(.Unrecognized)
     }
     let vendor: ParsedVendor = ParsedVendor.None
@@ -1196,7 +1272,12 @@ priv fn parse_triple_checked(name: str) -> Result<TargetSpec, AppleTripleRejecti
     }
     if !triple_env_matches(os, resolved_env) { return .Err(.Unrecognized) }
     for p in TARGET_PROFILES {
-        let riscv_abi_ok = if want_riscv_imac { p.target == LlvmTarget.Riscv32Imac } else if want_riscv_imafc { p.target == LlvmTarget.Riscv32Imafc } else { true }
+        let riscv_abi_ok = if want_riscv_imac { p.target == LlvmTarget.Riscv32Imac }
+            else if want_riscv_imafc { p.target == LlvmTarget.Riscv32Imafc }
+            else if want_rv64_imac { p.target == LlvmTarget.Riscv64Imac }
+            else if want_rv64_imafdc { p.target == LlvmTarget.Riscv64Imafdc }
+            else if want_rv64_imafdcv { p.target == LlvmTarget.Riscv64Imafdcv }
+            else { true }
         if p.arch == arch && p.os == os && riscv_abi_ok {
             // An Apple triple may name its OS version. Explicit versions below the canonical floor
             // (including `darwin<N>` below `DARWIN_MIN_MAJOR`, since LLVM maps Darwin 24 to macOS

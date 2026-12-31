@@ -369,6 +369,7 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
                 std.text.replace(rt.emit_xtensa_rt_ir()?, "\ndefine private ", "\ndefine internal ")
             }
             LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc => rt.emit_riscv32_rt_ir()?
+            LlvmTarget.Riscv64Imac | LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv => rt.emit_riscv64_rt_ir()?
             _ => fail BodyGap { reason: "no freestanding page source for target ${rt.target}" }
         }
     }

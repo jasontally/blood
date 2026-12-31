@@ -17,10 +17,10 @@ pub struct RootId { priv raw: u32 }
 pub fn RootId.is_valid(id: RootId) -> bool { id.raw != 0u32 }
 
 @inline priv fn port_block_addr() -> u64 = @intrinsic("target_port_root_addr");
-@inline priv fn port_fn_addr(entry: fn(u32) -> ()) -> u32 = @intrinsic("target_fn_addr");
-@inline priv fn port_handler_addr(entry: fn(u32) -> ()) -> u32 = @intrinsic("target_fn_addr");
-@inline priv fn port_nullary_addr(entry: fn() -> ()) -> u32 = @intrinsic("target_fn_addr");
-@inline priv fn port_trampoline_addr() -> u32 = @intrinsic("target_task_trampoline_addr");
+@inline priv fn port_fn_addr(entry: fn(u32) -> ()) -> u64 = @intrinsic("target_fn_addr");
+@inline priv fn port_handler_addr(entry: fn(u32) -> ()) -> u64 = @intrinsic("target_fn_addr");
+@inline priv fn port_nullary_addr(entry: fn() -> ()) -> u64 = @intrinsic("target_fn_addr");
+@inline priv fn port_trampoline_addr() -> u64 = @intrinsic("target_task_trampoline_addr");
 @inline priv fn port_type_lo<T: ?Discard>() -> u64 = @intrinsic("type_id_lo");
 @inline priv fn port_type_hi<T: ?Discard>() -> u64 = @intrinsic("type_id_hi");
 
@@ -44,6 +44,25 @@ priv const PORT_IRQ_STRIDE: u64 = 16u64;
 priv const PORT_TICK_BASE: u64 = 5664u64;
 priv const PORT_TICK_CORE_STRIDE: u64 = 16u64;
 
+// Wide (RV64, QEMU virt) port block layout. The runtime's compiler-emitted port block is
+// 16384 bytes: roots at 0 (same 32-byte slots), 64-byte context slots from 1024, the
+// current/deferred/ISR words, 16-byte tick slots (handler u64, period u64), and a
+// 32-source x 16-byte IRQ table per core (handler u64, flag u32, priority u32).
+priv const PORT64_CTX_BASE: u64 = 1024u64;
+priv const PORT64_CTX_STRIDE: u64 = 64u64;
+priv const PORT64_CURRENT_BASE: u64 = 8192u64;
+priv const PORT64_DEFERRED_BASE: u64 = 8200u64;
+priv const PORT64_ISR_BASE: u64 = 8208u64;
+priv const PORT64_TICK_BASE: u64 = 8224u64;
+priv const PORT64_IRQ_BASE: u64 = 8320u64;
+priv const PORT64_IRQ_CORE_STRIDE: u64 = 512u64;
+
+/// True on the RV64 QEMU `virt` port (`PortMode == 2`), whose contexts use 64-byte slots with
+/// 64-bit stack pointers and whose tick is the CLINT machine timer.
+priv fn port_wide() -> bool {
+    std.target.special_read(.PortMode) == 2u32
+}
+
 // ---------------------------------------------------------------- critical sections
 
 pub fn interrupt_save() -> u32 { std.target.irq_save() }
@@ -51,7 +70,8 @@ pub fn interrupt_restore(state: u32) { std.target.irq_restore(state) }
 pub fn core_id() -> u32 { std.target.core_id() }
 pub fn in_isr() -> bool {
     let core = std.target.core_id()
-    let addr = port_block_addr() + PORT_ISR_BASE + core.to_u64() * 4u64
+    let base: u64 = if port_wide() { PORT64_ISR_BASE } else { PORT_ISR_BASE }
+    let addr = port_block_addr() + base + core.to_u64() * 4u64
     std.rt.cell_load_at<u32>(addr) != 0u32
 }
 pub fn fence() { std.sync.fence(std.sync.Ordering.SeqCst) }
@@ -81,9 +101,10 @@ pub fn set_root<T>(move value: T) -> RootId {
             let alloc_bytes: u64 = if bytes == 0u64 { 1u64 } else { bytes }
             let raw = std.rt.rt_alloc(alloc_bytes)
             assert raw != 0u64
-            let addr = raw.to_u32()
-            // Slice descriptor `{ ptr, i64 }` in the 32-bit layout: ptr at +0, len at +8.
-            std.rt.cell_store_at<u32>(slot + 0u64, addr)
+            // Slice descriptor `{ ptr, i64 }`: the pointer sits at +0 in the pointer's width
+            // (u64 on RV64, u32 on Xtensa/RV32), len at +8, type ids at +16/+24.
+            if port_wide() { std.rt.cell_store_at<u64>(slot + 0u64, raw) }
+            else { std.rt.cell_store_at<u32>(slot + 0u64, raw.to_u32()) }
             std.rt.cell_store_at<u64>(slot + 16u64, port_type_lo<T>())
             std.rt.cell_store_at<u64>(slot + 24u64, port_type_hi<T>())
             std.rt.cell_store_at<T>(raw, move value)
@@ -133,16 +154,21 @@ priv fn ctx_gen(raw: u32) -> u32 { raw >> 8u32 }
 
 priv fn port_ctx_slot(id: u32) -> u64 {
     assert id >= 1u32 && id <= PORT_CTX_MAX
+    if port_wide() {
+        return port_block_addr() + PORT64_CTX_BASE + (id - 1u32).to_u64() * PORT64_CTX_STRIDE
+    }
     port_block_addr() + PORT_CTX_BASE + (id - 1u32).to_u64() * PORT_CTX_STRIDE
 }
 
 priv fn port_core_slot(core: u32) -> u64 {
     assert core < 2u32
+    if port_wide() { return port_block_addr() + PORT64_CURRENT_BASE + core.to_u64() * 4u64 }
     port_block_addr() + PORT_CURRENT_BASE + core.to_u64() * 4u64
 }
 
 priv fn port_deferred_slot(core: u32) -> u64 {
     assert core < 2u32
+    if port_wide() { return port_block_addr() + PORT64_DEFERRED_BASE + core.to_u64() * 4u64 }
     port_block_addr() + PORT_DEFERRED_BASE + core.to_u64() * 4u64
 }
 
@@ -161,13 +187,39 @@ fn port_current_raw() -> u32 {
 pub fn context_create(entry: fn(u32) -> (), arg: u32, stack_size_bytes: u32) -> ContextId {
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
-    let aligned_size: u32 = if stack_size_bytes < 1024u32 { 1024u32 } else { (stack_size_bytes + 15u32) & 0xFFFF_FFF0u32 }
+    let wide = port_wide()
+    let min_stack: u32 = if wide { 4096u32 } else { 1024u32 }
+    let aligned_size: u32 = if stack_size_bytes < min_stack { min_stack } else { (stack_size_bytes + 15u32) & 0xFFFF_FFF0u32 }
     let id: u32 = PORT_CTX_FIRST_USER
     while id <= PORT_CTX_MAX {
         let slot = port_ctx_slot(id)
-        if std.rt.cell_load_at<u32>(slot + 12u64) == 0u32 {
+        let state_off: u64 = if wide { 20u64 } else { 12u64 }
+        if std.rt.cell_load_at<u32>(slot + state_off) == 0u32 {
             let base64 = std.rt.rt_alloc(aligned_size.to_u64())
             assert base64 != 0u64
+            let code = port_fn_addr(entry)
+            if wide {
+                // RV64 wide slot: sp@0, base@8, size@16, state@20, code@24, arg@32, gen@48.
+                let top64 = (base64 + aligned_size.to_u64()) & 0xFFFF_FFFF_FFFF_FFF0u64
+                let frame_bytes: u64 = if std.target.special_read(.PortMode) == 2u32 { 2048u64 } else { 128u64 }
+                let paint_end = if top64 > base64 + frame_bytes { top64 - frame_bytes } else { base64 }
+                let paint = base64
+                while paint + 4u64 <= paint_end {
+                    std.rt.cell_store_at<u32>(paint, 0xA5A5_A5A5u32)
+                    paint += 4u64
+                }
+                let sp = std.target.context_prepare(top64, port_trampoline_addr(), slot, 0u64)
+                std.rt.cell_store_at<u64>(slot + 0u64, sp)
+                std.rt.cell_store_at<u64>(slot + 8u64, base64)
+                std.rt.cell_store_at<u32>(slot + 16u64, aligned_size)
+                std.rt.cell_store_at<u32>(slot + 20u64, 1u32)
+                std.rt.cell_store_at<u64>(slot + 24u64, code)
+                std.rt.cell_store_at<u64>(slot + 32u64, arg.to_u64())
+                std.rt.cell_store_at<u64>(slot + 40u64, 0u64)
+                let gen = std.rt.cell_load_at<u32>(slot + 48u64) + 1u32
+                std.rt.cell_store_at<u32>(slot + 48u64, gen)
+                return ContextId { raw: ctx_raw(id, gen) }
+            }
             let base = base64.to_u32()
             let top = (base + aligned_size) & 0xFFFF_FFF0u32
             // Paint the free stack with a 0xA5 watermark below the compiler
@@ -181,12 +233,11 @@ pub fn context_create(entry: fn(u32) -> (), arg: u32, stack_size_bytes: u32) -> 
                 std.rt.cell_store_at<u32>(paint.to_u64(), 0xA5A5_A5A5u32)
                 paint += 4u32
             }
-            let code = port_fn_addr(entry)
-            let sp = std.target.context_prepare(top, port_trampoline_addr(), slot.to_u32(), 0u32)
+            let sp = std.target.context_prepare(top.to_u64(), port_trampoline_addr(), slot, 0u64).to_u32()
             std.rt.cell_store_at<u32>(slot + 0u64, sp)
             std.rt.cell_store_at<u32>(slot + 4u64, base)
             std.rt.cell_store_at<u32>(slot + 8u64, aligned_size)
-            std.rt.cell_store_at<u32>(slot + 16u64, code)
+            std.rt.cell_store_at<u32>(slot + 16u64, code.to_u32())
             std.rt.cell_store_at<u32>(slot + 20u64, arg)
             std.rt.cell_store_at<u32>(slot + 24u64, 0u32)
             let gen = std.rt.cell_load_at<u32>(slot + 28u64) + 1u32
@@ -208,13 +259,20 @@ pub fn context_switch(to: ContextId) {
     let gen = ctx_gen(raw)
     assert target_id >= 1u32 && target_id <= PORT_CTX_MAX
     let tslot = port_ctx_slot(target_id)
+    let wide = port_wide()
     if target_id >= PORT_CTX_FIRST_USER {
-        assert std.rt.cell_load_at<u32>(tslot + 12u64) == 1u32
-        assert std.rt.cell_load_at<u32>(tslot + 28u64) == gen
+        if wide {
+            assert std.rt.cell_load_at<u32>(tslot + 20u64) == 1u32
+            assert std.rt.cell_load_at<u32>(tslot + 48u64) == gen
+        } else {
+            assert std.rt.cell_load_at<u32>(tslot + 12u64) == 1u32
+            assert std.rt.cell_load_at<u32>(tslot + 28u64) == gen
+        }
     } else {
         assert raw == target_id
     }
-    assert std.rt.cell_load_at<u32>(tslot + 0u64) != 0u32
+    if wide { assert std.rt.cell_load_at<u64>(tslot + 0u64) != 0u64 }
+    else { assert std.rt.cell_load_at<u32>(tslot + 0u64) != 0u32 }
     let core = std.target.core_id()
     let other = core ^ 1u32
     assert std.rt.cell_load_at<u32>(port_core_slot(other)) != raw
@@ -222,13 +280,23 @@ pub fn context_switch(to: ContextId) {
     let cur = port_current_raw()
     if cur == raw { return }
     let saved = interrupt_save()
+    if wide {
+        // RV64 cooperative switch: save the caller's stack pointer into its own wide slot,
+        // point the current-core slot at `raw`, and let the runtime swap the full frame.
+        let cur_slot = port_ctx_slot(ctx_id(cur))
+        let target_sp = std.rt.cell_load_at<u64>(tslot)
+        std.rt.cell_store_at<u32>(port_core_slot(core), raw)
+        std.target.context_switch(cur_slot, target_sp)
+        interrupt_restore(saved)
+        return
+    }
     if std.target.special_read(.PortMode) == 1u32 {
-        // Direct cooperative switch (RISC-V): save this context's stack pointer into its own
+        // Direct cooperative switch (RV32): save this context's stack pointer into its own
         // slot, point the current-core slot at `raw`, and let the runtime swap the register frame.
         let cur_slot = port_ctx_slot(ctx_id(cur))
         let target_sp = std.rt.cell_load_at<u32>(tslot)
         std.rt.cell_store_at<u32>(port_core_slot(core), raw)
-        std.target.context_switch(cur_slot.to_u32(), target_sp)
+        std.target.context_switch(cur_slot, target_sp.to_u64())
         interrupt_restore(saved)
         return
     }
@@ -249,14 +317,20 @@ pub fn bootstrap_context(core: u32) -> ContextId {
 pub fn context_current() -> ContextId { ContextId { raw: port_current_raw() } }
 
 /// Returns the (base, size_bytes) of a live user context's stack, or None.
-pub fn context_stack_bounds(id: ContextId) -> Option<(u32, u32)> {
+pub fn context_stack_bounds(id: ContextId) -> Option<(u64, u32)> {
     let target_id = ctx_id(id.raw)
     if target_id < PORT_CTX_FIRST_USER || target_id > PORT_CTX_MAX { return Option.None }
     let slot = port_ctx_slot(target_id)
+    if port_wide() {
+        if std.rt.cell_load_at<u32>(slot + 20u64) == 0u32 { return Option.None }
+        let base = std.rt.cell_load_at<u64>(slot + 8u64)
+        let size = std.rt.cell_load_at<u32>(slot + 16u64)
+        return Option.Some((base, size))
+    }
     if std.rt.cell_load_at<u32>(slot + 12u64) == 0u32 { return Option.None }
     let base = std.rt.cell_load_at<u32>(slot + 4u64)
     let size = std.rt.cell_load_at<u32>(slot + 8u64)
-    Option.Some((base, size))
+    Option.Some((base.to_u64(), size))
 }
 
 /// Scans the 0xA5 stack watermark from the base upward and returns the unused
@@ -264,8 +338,8 @@ pub fn context_stack_bounds(id: ContextId) -> Option<(u32, u32)> {
 pub fn context_stack_unused_bytes(id: ContextId) -> Option<u32> {
     match context_stack_bounds(id) {
         Option.Some((base, size)) => {
-            let end64 = base.to_u64() + size.to_u64()
-            let addr = base.to_u64()
+            let end64 = base + size.to_u64()
+            let addr = base
             while addr + 4u64 <= end64 && std.rt.cell_load_at<u32>(addr) == 0xA5A5_A5A5u32 {
                 addr += 4u64
             }
@@ -293,6 +367,23 @@ pub fn context_destroy(id: ContextId) {
     let saved = interrupt_save()
     defer { interrupt_restore(saved) }
     let slot = port_ctx_slot(target_id)
+    if port_wide() {
+        assert std.rt.cell_load_at<u32>(slot + 20u64) == 1u32
+        assert std.rt.cell_load_at<u32>(slot + 48u64) == gen
+        assert std.rt.cell_load_at<u32>(port_core_slot(0u32)) != raw
+        assert std.rt.cell_load_at<u32>(port_core_slot(1u32)) != raw
+        assert std.rt.cell_load_at<u32>(port_deferred_slot(0u32)) != raw
+        assert std.rt.cell_load_at<u32>(port_deferred_slot(1u32)) != raw
+        let base = std.rt.cell_load_at<u64>(slot + 8u64)
+        std.rt.rt_free(base)
+        let z: u32 = 0u32
+        let off: u64 = 0u64
+        while off < 64u64 {
+            std.rt.cell_store_at<u32>(slot + off, if off == 48u64 { gen } else { z })
+            off += 4u64
+        }
+        return
+    }
     assert std.rt.cell_load_at<u32>(slot + 12u64) == 1u32
     assert std.rt.cell_load_at<u32>(slot + 28u64) == gen
     assert std.rt.cell_load_at<u32>(port_core_slot(0u32)) != raw
@@ -313,6 +404,9 @@ pub fn context_destroy(id: ContextId) {
 
 priv fn port_irq_slot(core: u32, source: u32) -> u64 {
     assert core < 2u32 && source < 32u32
+    if port_wide() {
+        return port_block_addr() + PORT64_IRQ_BASE + core.to_u64() * PORT64_IRQ_CORE_STRIDE + source.to_u64() * 16u64
+    }
     port_block_addr() + PORT_IRQ_BASE + core.to_u64() * PORT_IRQ_CORE_STRIDE + source.to_u64() * PORT_IRQ_STRIDE
 }
 
@@ -323,8 +417,16 @@ pub fn irq_register(source: u32, priority: u32, handler: fn(u32) -> ()) -> bool 
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
     let code = port_handler_addr(handler)
+    if port_wide() {
+        std.rt.cell_store_at<u64>(slot + 0u64, code)
+        std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
+        std.rt.cell_store_at<u32>(slot + 12u64, priority)
+        // PLIC source priority register (hart 0 M-mode context).
+        std.hw.mmio_write32(0x0c00_0000u64 + source.to_u64() * 4u64, priority)
+        return true
+    }
     std.rt.cell_store_at<u32>(slot + 0u64, priority)
-    std.rt.cell_store_at<u32>(slot + 4u64, code)
+    std.rt.cell_store_at<u32>(slot + 4u64, code.to_u32())
     std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
     true
 }
@@ -334,6 +436,12 @@ pub fn irq_unregister(source: u32) {
     let slot = port_irq_slot(std.target.core_id(), source)
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
+    if port_wide() {
+        std.rt.cell_store_at<u64>(slot + 0u64, 0u64)
+        std.rt.cell_store_at<u32>(slot + 8u64, 0u32)
+        std.rt.cell_store_at<u32>(slot + 12u64, 0u32)
+        return
+    }
     std.rt.cell_store_at<u32>(slot + 0u64, 0u32)
     std.rt.cell_store_at<u32>(slot + 4u64, 0u32)
     std.rt.cell_store_at<u32>(slot + 8u64, 0u32)
@@ -343,6 +451,11 @@ pub fn irq_enable(source: u32) {
     if source >= 32u32 { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
+    if port_wide() {
+        let word = 0x0c00_2000u64 + (source / 32u32).to_u64() * 4u64
+        std.hw.mmio_write32(word, std.hw.mmio_read32(word) | (1u32 << (source % 32u32).to_u8().to_u32()))
+        return
+    }
     let mask = 1u32 << source.to_u8().to_u32()
     let en = std.target.special_read(.Intenable)
     std.target.special_write(.Intenable, en | mask)
@@ -352,6 +465,11 @@ pub fn irq_disable(source: u32) {
     if source >= 32u32 { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
+    if port_wide() {
+        let word = 0x0c00_2000u64 + (source / 32u32).to_u64() * 4u64
+        std.hw.mmio_write32(word, std.hw.mmio_read32(word) & ~(1u32 << (source % 32u32).to_u8().to_u32()))
+        return
+    }
     let mask = 1u32 << source.to_u8().to_u32()
     let en = std.target.special_read(.Intenable)
     std.target.special_write(.Intenable, en & (mask ^ 0xFFFF_FFFFu32))
@@ -359,6 +477,7 @@ pub fn irq_disable(source: u32) {
 
 pub fn irq_clear_pending(source: u32) {
     if source >= 32u32 { return }
+    if port_wide() { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
     std.target.special_write(.Intclear, 1u32 << source.to_u8().to_u32())
@@ -384,6 +503,25 @@ priv const PORT_FROM_CPU0_REG: u64 = 0x600C_0030u64;
 pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
     if core >= 2u32 || hz == 0u32 { return false }
     if core != std.target.core_id() { return false }
+    if std.target.special_read(.PortMode) == 2u32 {
+        // RV64 QEMU virt single core: CLINT machine timer. mtime at 0x0200BFF8 and mtimecmp
+        // hart 0 at 0x02004000 run at the 10 MHz timebase. The dispatcher calls the handler
+        // stored in the wide tick slot on machine timer interrupt (mcause 7).
+        if core != 0u32 { return false }
+        let period64 = 10_000_000u64 / hz.to_u64()
+        if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return false }
+        let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
+        let saved = std.port.interrupt_save()
+        defer { std.port.interrupt_restore(saved) }
+        std.rt.cell_store_at<u64>(tslot + 0u64, port_nullary_addr(handler))
+        std.rt.cell_store_at<u64>(tslot + 8u64, period64)
+        let now = std.hw.mmio_read64(0x0200_BFF8u64)
+        std.hw.mmio_write64(0x0200_4000u64, now + period64)
+        // Enable machine timer interrupt (mie.MTIE, bit 7). Global mstatus.MIE is restored by
+        // the caller when it leaves the critical section.
+        std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 128u32)
+        return true
+    }
     if std.target.special_read(.PortMode) == 1u32 {
         // ESP32-C6 single core: SYSTIMER target0 periodic interrupt routed to
         // PLIC CPU line 2. Timer dispatcher clears SYSTIMER_INT_CLR and calls
@@ -395,7 +533,7 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
         let tslot = port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
         let saved = std.port.interrupt_save()
         defer { std.port.interrupt_restore(saved) }
-        std.rt.cell_store_at<u32>(tslot + 0u64, port_nullary_addr(handler))
+        std.rt.cell_store_at<u32>(tslot + 0u64, port_nullary_addr(handler).to_u32())
         std.rt.cell_store_at<u32>(tslot + 4u64, period)
         std.rt.cell_store_at<u32>(tslot + 8u64, 1u32)
         // Route source 57 (SYSTIMER_TARGET0) to CPU line 2; level, priority 1.
@@ -428,7 +566,7 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
     let tslot = port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
-    std.rt.cell_store_at<u32>(tslot + 0u64, port_nullary_addr(handler))
+    std.rt.cell_store_at<u32>(tslot + 0u64, port_nullary_addr(handler).to_u32())
     std.rt.cell_store_at<u32>(tslot + 4u64, period)
     std.rt.cell_store_at<u32>(tslot + 8u64, 1u32)
     let next = std.target.special_read(.Ccount) + period
@@ -445,6 +583,17 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
 
 pub fn tick_timer_stop(core: u32) {
     if core >= 2u32 { return }
+    if std.target.special_read(.PortMode) == 2u32 {
+        if core != 0u32 { return }
+        let saved = std.port.interrupt_save()
+        defer { std.port.interrupt_restore(saved) }
+        let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
+        std.rt.cell_store_at<u64>(tslot + 0u64, 0u64)
+        std.rt.cell_store_at<u64>(tslot + 8u64, 0u64)
+        std.hw.mmio_write64(0x0200_4000u64, 0xFFFF_FFFF_FFFF_FFFFu64)
+        std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
+        return
+    }
     if std.target.special_read(.PortMode) == 1u32 {
         if core != 0u32 { return }
         let saved = std.port.interrupt_save()
@@ -479,6 +628,7 @@ pub fn tick_timer_stop(core: u32) {
 /// Returns false for an invalid core or when no cross-core handler is registered on that core.
 pub fn send_crosscore_yield(core: u32) -> bool {
     if core >= 2u32 { return false }
+    if port_wide() { return false }
     let slot = port_block_addr() + PORT_TICK_BASE + 32u64 + core.to_u64() * 16u64
     if std.rt.cell_load_at<u32>(slot + 4u64) == 0u32 { return false }
     std.hw.mmio_write32(PORT_FROM_CPU0_REG + core.to_u64() * 4u64, 1u32)
@@ -492,10 +642,11 @@ pub fn send_crosscore_yield(core: u32) -> bool {
 pub fn register_crosscore_handler(handler: fn() -> ()) {
     let core = std.target.core_id()
     if core >= 2u32 { return }
+    if port_wide() { return }
     let slot = port_block_addr() + PORT_TICK_BASE + 32u64 + core.to_u64() * 16u64
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
-    std.rt.cell_store_at<u32>(slot + 0u64, port_nullary_addr(handler))
+    std.rt.cell_store_at<u32>(slot + 0u64, port_nullary_addr(handler).to_u32())
     std.rt.cell_store_at<u32>(slot + 4u64, 1u32)
     let source: u64 = if core == 0u32 { PORT_FROM_CPU_SOURCE_CORE0 } else { PORT_FROM_CPU_SOURCE_CORE1 }
     let matrix_off: u64 = if core == 0u32 { 0u64 } else { PORT_INTERRUPT_CORE_STRIDE }
@@ -515,5 +666,6 @@ pub fn register_crosscore_handler(handler: fn() -> ()) {
 /// switch to a task); a returning entry has no valid return path.
 pub fn start_core1(entry: fn() -> ()) -> bool {
     if std.target.core_id() != 0u32 { return false }
+    if port_wide() { return false }
     std.target.start_core1(entry)
 }

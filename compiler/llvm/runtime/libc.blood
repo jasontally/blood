@@ -81,7 +81,7 @@ pub fn target_lacks_c_symbol(t: LlvmTarget, symbol: str) -> bool {
     }
     if target_is_darwin(t) {
         is_linux_only(symbol)
-    } else if target_is_windows(t) || target_is_wasm(t) || target_is_riscv32(t) {
+    } else if target_is_windows(t) || target_is_wasm(t) || target_is_riscv(t) {
         is_darwin_only(symbol) || is_linux_only(symbol)
     } else {
         is_darwin_only(symbol)

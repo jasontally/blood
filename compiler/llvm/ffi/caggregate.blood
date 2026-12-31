@@ -62,6 +62,8 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
         CAbi.Xtensa => xtensa_agg(tname, l, is_ret)
         CAbi.Riscv32Ilp32 => riscv32_int_agg(l)
         CAbi.Riscv32Ilp32f => riscv32_ilp32f_agg(m, mut memo.abi, def, l, is_struct, hfa)
+        CAbi.Riscv64Lp64 => riscv64_int_agg(l)
+        CAbi.Riscv64Lp64d => riscv64_lp64d_agg(m, mut memo.abi, def, l, is_struct, hfa)
     }
 }
 
@@ -165,6 +167,74 @@ priv fn riscv32_ilp32f_agg(m: BirModule, mut memo: AbiMemo, def: u32, l: TypeLay
             let ty = if off0 == 0 && off1 < 4 { "<{ ${t0}, float }>" } else { "{ ${t0}, float }" }
             let regs: u64 = if off0 == 0 && off1 < 4 { off1 + 4u64 } else { 8u64 }
             CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs, gprs: 1, sses: 1, pair_t0: t0, pair_t1: "float", pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.OneDouble { .. } | RiscvIlp32fShape.TwoDoubles { .. }
+        | RiscvIlp32fShape.FloatDouble { .. } | RiscvIlp32fShape.DoubleFloat { .. }
+        | RiscvIlp32fShape.DoubleInt { .. } | RiscvIlp32fShape.IntDouble { .. } => riscv32_int_agg(l)
+    }
+}
+
+/// RISC-V 64-bit integer calling convention (`lp64`, and integer fallback for `lp64d`):
+/// `size == 0` crosses as `void`; `size <= 8` coerces to `i64` (1 GPR); `9..=16` coerces to
+/// `[2 x i64]` (2 GPRs); `size > 16` crosses indirectly via `ptr` + `sret`.
+pub fn riscv64_int_agg(l: TypeLayout) -> CAgg {
+    let size = l.size
+    if size == 0 { return zero_sized_agg(l) }
+    if size <= 8 {
+        return CAgg { pass: CPass.Scalar, ty: "i64", ret: "i64", arg: "i64", size, align: l.align, regs: 8, gprs: 1, sses: 0 }
+    }
+    if size <= 16 {
+        return CAgg { pass: CPass.Scalar, ty: "[2 x i64]", ret: "[2 x i64]", arg: "[2 x i64]", size, align: l.align, regs: 16, gprs: 2, sses: 0 }
+    }
+    CAgg { pass: CPass.Memory, ty: "ptr", ret: "ptr", arg: "ptr noalias nonnull align ${l.align}", size, align: l.align, regs: 0, gprs: 1, sses: 0 }
+}
+
+/// RISC-V 64-bit hardware double-precision calling convention (`lp64d`): non-union structs with
+/// one or two scalar fields (float, double, or an integer/pointer no wider than 64 bits) cross
+/// in FP/int registers when registers remain; all other aggregates (and variadic parameters when
+/// `hfa is AapcsHfa.Gpr`) fall back to [[riscv64_int_agg]].
+priv fn riscv64_lp64d_agg(m: BirModule, mut memo: AbiMemo, def: u32, l: TypeLayout, is_struct: bool, hfa: AapcsHfa) -> CAgg {
+    if l.size == 0 { return zero_sized_agg(l) }
+    if !is_struct || hfa is AapcsHfa.Gpr { return riscv64_int_agg(l) }
+    match riscv64_lp64d_shape(m, mut memo, def) {
+        RiscvIlp32fShape.Integer => riscv64_int_agg(l)
+        RiscvIlp32fShape.OneFloat { off0 } => {
+            CAgg { pass: CPass.Scalar, ty: "float", ret: "float", arg: "float", size: l.size, align: l.align, regs: 4, gprs: 0, sses: 1, pair_t0: "float", pair_off0: off0 }
+        }
+        RiscvIlp32fShape.OneDouble { off0 } => {
+            CAgg { pass: CPass.Scalar, ty: "double", ret: "double", arg: "double", size: l.size, align: l.align, regs: 8, gprs: 0, sses: 1, pair_t0: "double", pair_off0: off0 }
+        }
+        RiscvIlp32fShape.TwoFloats { off0, off1 } => {
+            CAgg { pass: CPass.Scalar, ty: "{ float, float }", ret: "{ float, float }", arg: "{ float, float }", size: l.size, align: l.align, regs: 8, gprs: 0, sses: 2, pair_t0: "float", pair_t1: "float", pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.TwoDoubles { off0, off1 } => {
+            CAgg { pass: CPass.Scalar, ty: "{ double, double }", ret: "{ double, double }", arg: "{ double, double }", size: l.size, align: l.align, regs: 16, gprs: 0, sses: 2, pair_t0: "double", pair_t1: "double", pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.FloatDouble { off0, off1 } => {
+            CAgg { pass: CPass.Scalar, ty: "{ float, double }", ret: "{ float, double }", arg: "{ float, double }", size: l.size, align: l.align, regs: 16, gprs: 0, sses: 2, pair_t0: "float", pair_t1: "double", pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.DoubleFloat { off0, off1 } => {
+            CAgg { pass: CPass.Scalar, ty: "{ double, float }", ret: "{ double, float }", arg: "{ double, float }", size: l.size, align: l.align, regs: 16, gprs: 0, sses: 2, pair_t0: "double", pair_t1: "float", pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.FloatInt { bytes, is_ptr, off0, off1 } => {
+            let t1 = riscv32_int_leaf_ty(bytes, is_ptr)
+            let ty = "{ float, ${t1} }"
+            CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs: 16, gprs: 1, sses: 1, pair_t0: "float", pair_t1: t1, pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.IntFloat { bytes, is_ptr, off0, off1 } => {
+            let t0 = riscv32_int_leaf_ty(bytes, is_ptr)
+            let ty = "{ ${t0}, float }"
+            CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs: 16, gprs: 1, sses: 1, pair_t0: t0, pair_t1: "float", pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.DoubleInt { bytes, is_ptr, off0, off1 } => {
+            let t1 = riscv32_int_leaf_ty(bytes, is_ptr)
+            let ty = "{ double, ${t1} }"
+            CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs: 16, gprs: 1, sses: 1, pair_t0: "double", pair_t1: t1, pair_off0: off0, pair_off1: off1 }
+        }
+        RiscvIlp32fShape.IntDouble { bytes, is_ptr, off0, off1 } => {
+            let t0 = riscv32_int_leaf_ty(bytes, is_ptr)
+            let ty = "{ ${t0}, double }"
+            CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size: l.size, align: l.align, regs: 16, gprs: 1, sses: 1, pair_t0: t0, pair_t1: "double", pair_off0: off0, pair_off1: off1 }
         }
     }
 }
@@ -295,7 +365,8 @@ pub fn c_slots_abi(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, ret: Option<
 pub fn c_slots_abi_with(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, ret: Option<u32>, lead: u64, slots: Vec<CSlot>, hfa: AapcsHfa) -> CSigAbi fails { BodyGap } {
     let abi = c_abi(t)
     let sysv = abi is CAbi.SysV64
-    let rv_fp = abi is CAbi.Riscv32Ilp32f
+    let rv_fp = abi is CAbi.Riscv32Ilp32f || abi is CAbi.Riscv64Lp64d
+    let rv64 = abi is CAbi.Riscv64Lp64 || abi is CAbi.Riscv64Lp64d
     let ret_agg: Option<CAgg> = match ret { .Some(def) => Option.Some(c_aggregate(m, mut memo, t, def)?), .None => Option<CAgg>.None }
     let gpr: u64 = if rv_fp { 8 } else { 6 }
     let sse: u64 = 8
@@ -331,7 +402,8 @@ pub fn c_slots_abi_with(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, ret: Op
                             sse = sse - a.sses
                             out.push(Option.Some(a))
                         } else {
-                            let fb = riscv32_int_agg(TypeLayout { size: a.size, align: a.align })
+                            let fb = if rv64 { riscv64_int_agg(TypeLayout { size: a.size, align: a.align }) }
+                                else { riscv32_int_agg(TypeLayout { size: a.size, align: a.align }) }
                             gpr = if gpr > fb.gprs { gpr - fb.gprs } else { 0 }
                             out.push(Option.Some(fb))
                         }
@@ -358,6 +430,17 @@ pub fn c_param_slot(cp: CParam, kind: FfiKind) -> CSlot {
 }
 
 priv fn c_param_slot_for(abi: CAbi, cp: CParam, kind: FfiKind, variadic: bool = false) -> CSlot {
+    if abi is CAbi.Riscv64Lp64 || abi is CAbi.Riscv64Lp64d {
+        let fp = abi is CAbi.Riscv64Lp64d
+        return match cp {
+            CParam.Float { .. } => if fp && !variadic { CSlot.Sse } else { CSlot.Gpr { n: 1 } }
+            CParam.Int { scalar } => {
+                let sz = scalar_layout(scalar).size
+                CSlot.Gpr { n: if sz <= 8 { 1 } else { 2 } }
+            }
+            _ => c_param_slot(cp, kind)
+        }
+    }
     if abi is CAbi.Riscv32Ilp32f {
         return match cp {
             CParam.Float { scalar: BirScalar.F32 } => if variadic { CSlot.Gpr { n: 2 } } else { CSlot.Sse }
@@ -388,7 +471,7 @@ pub fn c_sig_abi(m: BirModule, mut memo: EmitMemo, t: LlvmTarget, sig: CSignatur
     }
     let lead: u64 = if objc_sel_of(sig) is Option.Some { 1 } else { 0 }
     // ARM64 Windows MSVC and RV32 ilp32f pass variadic aggregates via GPR words / indirect memory.
-    let hfa = if (t is LlvmTarget.Aarch64Windows || abi is CAbi.Riscv32Ilp32f) && sig.variadic_from is Option.Some { AapcsHfa.Gpr } else { AapcsHfa.Allow }
+    let hfa = if (t is LlvmTarget.Aarch64Windows || abi is CAbi.Riscv32Ilp32f || abi is CAbi.Riscv64Lp64d) && sig.variadic_from is Option.Some { AapcsHfa.Gpr } else { AapcsHfa.Allow }
     c_slots_abi_with(m, mut memo, t, c_ret_def(sig.ret), lead, slots, hfa)?
 }
 

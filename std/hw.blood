@@ -8,13 +8,33 @@
 namespace std;
 
 @inline
+priv fn mmio_load8_raw(addr: u64) -> u8 = @intrinsic("volatile_load_at");
+
+@inline
+priv fn mmio_store8_raw(addr: u64, value: u8) = @intrinsic("volatile_store_at");
+
+@inline
 priv fn mmio_load32_raw(addr: u64) -> u32 = @intrinsic("volatile_load_at");
 
 @inline
 priv fn mmio_store32_raw(addr: u64, value: u32) = @intrinsic("volatile_store_at");
 
 @inline
+priv fn mmio_load64_raw(addr: u64) -> u64 = @intrinsic("volatile_load_at");
+
+@inline
+priv fn mmio_store64_raw(addr: u64, value: u64) = @intrinsic("volatile_store_at");
+
+@inline
 priv fn mmio_barrier_raw() { std.sync.fence(std.sync.Ordering.SeqCst) }
+
+/// Reads one byte-wide memory-mapped register at `addr` with a volatile load.
+@inline
+pub fn std.hw.mmio_read8(addr: u64) -> u8 { mmio_load8_raw(addr) }
+
+/// Writes `value` to the byte-wide memory-mapped register at `addr` with a volatile store.
+@inline
+pub fn std.hw.mmio_write8(addr: u64, value: u8) { mmio_store8_raw(addr, value) }
 
 /// Reads one 32-bit memory-mapped register at `addr` with a volatile load.
 @inline
@@ -23,6 +43,15 @@ pub fn std.hw.mmio_read32(addr: u64) -> u32 { mmio_load32_raw(addr) }
 /// Writes `value` to the 32-bit memory-mapped register at `addr` with a volatile store.
 @inline
 pub fn std.hw.mmio_write32(addr: u64, value: u32) { mmio_store32_raw(addr, value) }
+
+/// Reads one 64-bit memory-mapped register at `addr` with a volatile load.
+/// Lowers only on targets where a 64-bit volatile access is one instruction (64-bit hosts, RV64).
+@inline
+pub fn std.hw.mmio_read64(addr: u64) -> u64 { mmio_load64_raw(addr) }
+
+/// Writes `value` to the 64-bit memory-mapped register at `addr` with a volatile store.
+@inline
+pub fn std.hw.mmio_write64(addr: u64, value: u64) { mmio_store64_raw(addr, value) }
 
 /// Full compiler and CPU memory barrier for ordering device register accesses.
 @inline

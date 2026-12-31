@@ -139,7 +139,7 @@ priv fn emit_obj_key_base(cc: CcIdentity, move env: ObjKeyEnv) -> ObjKeyBase {
         .Clang => .Clang,
         .LibLlvm => .LibLlvm {
             reloc_mode: libllvm_reloc_mode(o.triple),
-            code_model: LIBLLVM_CODE_MODEL,
+            code_model: libllvm_code_model(o.triple),
             elf_sections: o.elf,
         },
     }

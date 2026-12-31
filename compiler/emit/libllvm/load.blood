@@ -39,6 +39,7 @@ priv fn libllvm_arch_name(a: compiler.TargetArch) -> str {
         .Wasm32 => "WebAssembly"
         .Xtensa => "Xtensa"
         .Riscv32 => "RISCV"
+        .Riscv64 => "RISCV"
     }
 }
 
@@ -49,6 +50,7 @@ priv fn libllvm_arch_bit(a: compiler.TargetArch) -> u32 {
         .Wasm32 => 4u32
         .Xtensa => 8u32
         .Riscv32 => 16u32
+        .Riscv64 => 16u32
     }
 }
 

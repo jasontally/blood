@@ -394,10 +394,13 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
     // per-symbol sections.
     let pt_opt: Option<blood.drive_core.Target> = match cc_target_resolved(triple) {
         Option.Some(pt) => Option.Some(pt)
-        Option.None => if triple.starts_with("riscv32") {
+        Option.None => if triple.starts_with("riscv32") || triple.starts_with("riscv64") {
             let from_march: Option<blood.drive_core.Target> = for idx in 0u64..flags_view.len() {
                 if flags_view[idx] == "-march=rv32imafc" { break Option.Some(blood.drive_core.RISCV32_IMAFC) }
                 if flags_view[idx] == "-march=rv32imac" { break Option.Some(blood.drive_core.RISCV32_IMAC) }
+                if flags_view[idx] == "-march=rv64imac" { break Option.Some(blood.drive_core.RISCV64_IMAC) }
+                if flags_view[idx] == "-march=rv64imafdc" { break Option.Some(blood.drive_core.RISCV64_IMAFDC) }
+                if flags_view[idx] == "-march=rv64imafdcv" { break Option.Some(blood.drive_core.RISCV64_IMAFDCV) }
             } else { Option.None }
             match from_march {
                 Option.Some(pt) => Option.Some(pt)
@@ -405,7 +408,7 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
             }
         } else { Option.None }
     }
-    if pt_opt is Option.Some(pt) && pt.is_riscv32() {
+    if pt_opt is Option.Some(pt) && pt.is_riscv() {
         triple = pt.triple()
     }
     let spec_opt: Option<compiler.TargetSpec> = match pt_opt {
@@ -421,6 +424,7 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
     let default_cpu: str = match spec_opt {
         .Some(s) if s.arch() is .X86_64 => "x86-64",
         .Some(s) if s.arch() is .Riscv32 => "generic-rv32",
+        .Some(s) if s.arch() is .Riscv64 => "generic-rv64",
         .Some(s) if compiler.apple_os_runs_on_mac(s.profile().os) => "apple-m1",
         .Some(s) if s.profile().is_apple_arm64() => "apple-a7",
         _ => "generic",
@@ -449,7 +453,7 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
         if f.starts_with("--target=") {
             continue
         }
-        else if pt_opt is Option.Some(pt) && pt.is_riscv32()
+        else if pt_opt is Option.Some(pt) && pt.is_riscv()
             && (f.starts_with("-march=") || f.starts_with("-mabi="))
         {
             continue
@@ -476,7 +480,7 @@ priv fn emit_llvm_options_with_verify(cc: CcIdentity, forced: Option<i32>, verif
     if is_arm64 {
         emit_push_feature(mut driver_features, compiler.arm_driver_feature_attrs(flags_view))
     }
-    if pt_opt is Option.Some(pt) && pt.is_riscv32() {
+    if pt_opt is Option.Some(pt) && pt.is_riscv() {
         emit_push_feature(mut driver_features, pt.profile().llvm_features())
     }
     let features = driver_features

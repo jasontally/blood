@@ -678,7 +678,7 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
     match w {
         .U8 | .U16 | .U32 => true
         .U64 => match arch {
-            .Aarch64 | .X86_64 | .Wasm32 => true
+            .Aarch64 | .X86_64 | .Wasm32 | .Riscv64 => true
             .Xtensa | .Riscv32 => false
         }
     }
@@ -688,6 +688,7 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
 /// runtime helpers; other targets trap. RISC-V StartCore1 returns false (single core).
 priv fn emit_riscv_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, kind: TargetOpKind, args: Vec<u32>) {
     let d = reg_ssa(fe, dst)
+    let wide: bool = target_profile(c.target).ptr_width is PtrWidth.B64
     match kind {
         TargetOpKind.IrqSave => {
             fe.traps.sites.push(decl_row("@__blood_riscv_irq_save", "declare i32 @__blood_riscv_irq_save() nounwind"))
@@ -712,14 +713,40 @@ priv fn emit_riscv_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32
             emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
         }
         TargetOpKind.ContextSwitch => {
-            fe.traps.sites.push(decl_row("@__blood_riscv_context_switch", "declare void @__blood_riscv_context_switch(i32, i32) nounwind"))
-            emit_ir2(mut out, fe, "  call void @__blood_riscv_context_switch(i32 ~0, i32 ~1)\n", 0, reg_ssa(fe, args[0]), reg_ssa(fe, args[1]))
+            if wide {
+                fe.traps.sites.push(decl_row("@__blood_riscv_context_switch", "declare void @__blood_riscv_context_switch(i64, i64) nounwind"))
+                emit_ir2(mut out, fe, "  call void @__blood_riscv_context_switch(i64 ~0, i64 ~1)\n", 0, reg_ssa(fe, args[0]), reg_ssa(fe, args[1]))
+            } else {
+                let n = fresh_tmp(mut fe)
+                let n1 = fresh_tmp(mut fe)
+                emit_ir1(mut out, fe, "  %cs0_~n = trunc i64 ~0 to i32\n", n, reg_ssa(fe, args[0]))
+                emit_ir1(mut out, fe, "  %cs1_~n = trunc i64 ~0 to i32\n", n1, reg_ssa(fe, args[1]))
+                fe.traps.sites.push(decl_row("@__blood_riscv_context_switch", "declare void @__blood_riscv_context_switch(i32, i32) nounwind"))
+                out.push("  call void @__blood_riscv_context_switch(i32 %cs0_"); out.push_u64(n); out.push(", i32 %cs1_"); out.push_u64(n1); out.push(")\n")
+            }
             emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
         }
         TargetOpKind.ContextPrepare => {
-            fe.traps.sites.push(decl_row("@__blood_riscv_context_prepare", "declare i32 @__blood_riscv_context_prepare(i32, i32, i32, i32) nounwind"))
-            out.push("  "); out.push(d); out.push(" = call i32 @__blood_riscv_context_prepare(i32 "); out.push(reg_ssa(fe, args[0])); out.push(", i32 "); out.push(reg_ssa(fe, args[1])); out.push(", i32 "); out.push(reg_ssa(fe, args[2])); out.push(", i32 "); out.push(reg_ssa(fe, args[3])); out.push(")")
-            push_inst_end(mut out, fe)
+            if wide {
+                fe.traps.sites.push(decl_row("@__blood_riscv_context_prepare", "declare i64 @__blood_riscv_context_prepare(i64, i64, i64, i64) nounwind"))
+                out.push("  "); out.push(d); out.push(" = call i64 @__blood_riscv_context_prepare(i64 ")
+                out.push(reg_ssa(fe, args[0])); out.push(", i64 "); out.push(reg_ssa(fe, args[1])); out.push(", i64 ")
+                out.push(reg_ssa(fe, args[2])); out.push(", i64 "); out.push(reg_ssa(fe, args[3])); out.push(")\n")
+            } else {
+                let a0 = fresh_tmp(mut fe)
+                let a1 = fresh_tmp(mut fe)
+                let a2 = fresh_tmp(mut fe)
+                let a3 = fresh_tmp(mut fe)
+                let z = fresh_tmp(mut fe)
+                emit_ir1(mut out, fe, "  %cp0_~n = trunc i64 ~0 to i32\n", a0, reg_ssa(fe, args[0]))
+                emit_ir1(mut out, fe, "  %cp1_~n = trunc i64 ~0 to i32\n", a1, reg_ssa(fe, args[1]))
+                emit_ir1(mut out, fe, "  %cp2_~n = trunc i64 ~0 to i32\n", a2, reg_ssa(fe, args[2]))
+                emit_ir1(mut out, fe, "  %cp3_~n = trunc i64 ~0 to i32\n", a3, reg_ssa(fe, args[3]))
+                fe.traps.sites.push(decl_row("@__blood_riscv_context_prepare", "declare i32 @__blood_riscv_context_prepare(i32, i32, i32, i32) nounwind"))
+                out.push("  %cpz_"); out.push_u64(z); out.push(" = call i32 @__blood_riscv_context_prepare(i32 %cp0_"); out.push_u64(a0)
+                out.push(", i32 %cp1_"); out.push_u64(a1); out.push(", i32 %cp2_"); out.push_u64(a2); out.push(", i32 %cp3_"); out.push_u64(a3); out.push(")\n")
+                out.push("  "); out.push(d); out.push(" = zext i32 %cpz_"); out.push_u64(z); out.push(" to i64\n")
+            }
         }
         TargetOpKind.Halt => {
             fe.traps.sites.push(decl_row("@__blood_riscv_halt", "declare void @__blood_riscv_halt() noreturn nounwind"))
@@ -730,15 +757,22 @@ priv fn emit_riscv_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32
             let home = reg_home_ptr(fe, args[0])
             let base = if home == "" { ir_id("%areg_", args[0].to_u64()) } else { home }
             let n = fresh_tmp(mut fe)
-            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i32\n", n, base, d)
+            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i64\n", n, base, d)
         }
         TargetOpKind.PortRootAddr => {
             fe.traps.sites.push(decl_row("@__blood_riscv_port_root_addr", "declare i64 @__blood_riscv_port_root_addr() nounwind"))
             emit_ir1(mut out, fe, "  ~0 = call i64 @__blood_riscv_port_root_addr()\n", 0, d)
         }
         TargetOpKind.TaskTrampolineAddr => {
-            fe.traps.sites.push(decl_row("@__blood_riscv_task_trampoline_addr", "declare i32 @__blood_riscv_task_trampoline_addr() nounwind"))
-            emit_ir1(mut out, fe, "  ~0 = call i32 @__blood_riscv_task_trampoline_addr()\n", 0, d)
+            if wide {
+                fe.traps.sites.push(decl_row("@__blood_riscv_task_trampoline_addr", "declare i64 @__blood_riscv_task_trampoline_addr() nounwind"))
+                emit_ir1(mut out, fe, "  ~0 = call i64 @__blood_riscv_task_trampoline_addr()\n", 0, d)
+            } else {
+                let t = fresh_tmp(mut fe)
+                fe.traps.sites.push(decl_row("@__blood_riscv_task_trampoline_addr", "declare i32 @__blood_riscv_task_trampoline_addr() nounwind"))
+                emit_ir1(mut out, fe, "  %tta_~n = call i32 @__blood_riscv_task_trampoline_addr()\n", t, "")
+                out.push("  "); out.push(d); out.push(" = zext i32 %tta_"); out.push_u64(t); out.push(" to i64\n")
+            }
         }
         TargetOpKind.Syscall => {
             fe.traps.sites.push(decl_row("@__blood_riscv_syscall", "declare void @__blood_riscv_syscall() nounwind"))
@@ -752,7 +786,8 @@ priv fn emit_riscv_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32
 }
 
 priv fn emit_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, kind: TargetOpKind, args: Vec<u32>) {
-    if c.target is LlvmTarget.Riscv32Imac || c.target is LlvmTarget.Riscv32Imafc {
+    if c.target is LlvmTarget.Riscv32Imac || c.target is LlvmTarget.Riscv32Imafc
+        || c.target is LlvmTarget.Riscv64Imac || c.target is LlvmTarget.Riscv64Imafdc || c.target is LlvmTarget.Riscv64Imafdcv {
         emit_riscv_target_op(mut out, mut fe, c, dst, kind, args)
         return
     }
@@ -761,6 +796,9 @@ priv fn emit_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, kind
         match kind {
             TargetOpKind.IrqRestore | TargetOpKind.SpecialWrite | TargetOpKind.ContextSwitch | TargetOpKind.Halt | TargetOpKind.Syscall => {
                 emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
+            }
+            TargetOpKind.ContextPrepare | TargetOpKind.FnAddr | TargetOpKind.TaskTrampolineAddr | TargetOpKind.PortRootAddr => {
+                emit_ir1(mut out, fe, "  ~0 = add i64 0, 0\n", 0, d)
             }
             _ => emit_ir1(mut out, fe, "  ~0 = add i32 0, 0\n", 0, d),
         }
@@ -792,14 +830,28 @@ priv fn emit_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, kind
             emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
         }
         TargetOpKind.ContextSwitch => {
+            let x0 = fresh_tmp(mut fe)
+            let x1 = fresh_tmp(mut fe)
+            emit_ir1(mut out, fe, "  %xcs0_~n = trunc i64 ~0 to i32\n", x0, reg_ssa(fe, args[0]))
+            emit_ir1(mut out, fe, "  %xcs1_~n = trunc i64 ~0 to i32\n", x1, reg_ssa(fe, args[1]))
             fe.traps.sites.push(decl_row("@__blood_xtensa_context_switch", "declare void @__blood_xtensa_context_switch(i32, i32) nounwind"))
-            emit_ir2(mut out, fe, "  call void @__blood_xtensa_context_switch(i32 ~0, i32 ~1)\n", 0, reg_ssa(fe, args[0]), reg_ssa(fe, args[1]))
+            out.push("  call void @__blood_xtensa_context_switch(i32 %xcs0_"); out.push_u64(x0); out.push(", i32 %xcs1_"); out.push_u64(x1); out.push(")\n")
             emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
         }
         TargetOpKind.ContextPrepare => {
+            let a0 = fresh_tmp(mut fe)
+            let a1 = fresh_tmp(mut fe)
+            let a2 = fresh_tmp(mut fe)
+            let a3 = fresh_tmp(mut fe)
+            let z = fresh_tmp(mut fe)
+            emit_ir1(mut out, fe, "  %xcp0_~n = trunc i64 ~0 to i32\n", a0, reg_ssa(fe, args[0]))
+            emit_ir1(mut out, fe, "  %xcp1_~n = trunc i64 ~0 to i32\n", a1, reg_ssa(fe, args[1]))
+            emit_ir1(mut out, fe, "  %xcp2_~n = trunc i64 ~0 to i32\n", a2, reg_ssa(fe, args[2]))
+            emit_ir1(mut out, fe, "  %xcp3_~n = trunc i64 ~0 to i32\n", a3, reg_ssa(fe, args[3]))
             fe.traps.sites.push(decl_row("@__blood_xtensa_context_prepare", "declare i32 @__blood_xtensa_context_prepare(i32, i32, i32, i32) nounwind"))
-            out.push("  "); out.push(d); out.push(" = call i32 @__blood_xtensa_context_prepare(i32 "); out.push(reg_ssa(fe, args[0])); out.push(", i32 "); out.push(reg_ssa(fe, args[1])); out.push(", i32 "); out.push(reg_ssa(fe, args[2])); out.push(", i32 "); out.push(reg_ssa(fe, args[3])); out.push(")")
-            push_inst_end(mut out, fe)
+            out.push("  %xcpz_"); out.push_u64(z); out.push(" = call i32 @__blood_xtensa_context_prepare(i32 %xcp0_"); out.push_u64(a0)
+            out.push(", i32 %xcp1_"); out.push_u64(a1); out.push(", i32 %xcp2_"); out.push_u64(a2); out.push(", i32 %xcp3_"); out.push_u64(a3); out.push(")\n")
+            out.push("  "); out.push(d); out.push(" = zext i32 %xcpz_"); out.push_u64(z); out.push(" to i64\n")
         }
         TargetOpKind.Halt => {
             fe.traps.sites.push(decl_row("@__blood_xtensa_halt", "declare void @__blood_xtensa_halt() noreturn nounwind"))
@@ -813,15 +865,17 @@ priv fn emit_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, kind
             let home = reg_home_ptr(fe, args[0])
             let base = if home == "" { ir_id("%areg_", args[0].to_u64()) } else { home }
             let n = fresh_tmp(mut fe)
-            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i32\n", n, base, d)
+            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i64\n", n, base, d)
         }
         TargetOpKind.PortRootAddr => {
             fe.traps.sites.push(decl_row("@__blood_xtensa_port_root_addr", "declare i64 @__blood_xtensa_port_root_addr() nounwind"))
             emit_ir1(mut out, fe, "  ~0 = call i64 @__blood_xtensa_port_root_addr()\n", 0, d)
         }
         TargetOpKind.TaskTrampolineAddr => {
+            let t = fresh_tmp(mut fe)
             fe.traps.sites.push(decl_row("@__blood_xtensa_task_trampoline_addr", "declare i32 @__blood_xtensa_task_trampoline_addr() nounwind"))
-            emit_ir1(mut out, fe, "  ~0 = call i32 @__blood_xtensa_task_trampoline_addr()\n", 0, d)
+            emit_ir1(mut out, fe, "  %xtta_~n = call i32 @__blood_xtensa_task_trampoline_addr()\n", t, "")
+            out.push("  "); out.push(d); out.push(" = zext i32 %xtta_"); out.push_u64(t); out.push(" to i64\n")
         }
         TargetOpKind.Syscall => {
             fe.traps.sites.push(decl_row("@__blood_xtensa_syscall", "declare void @__blood_xtensa_syscall() nounwind"))

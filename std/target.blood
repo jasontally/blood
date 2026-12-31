@@ -1,12 +1,13 @@
 /// Target machine primitives for bare-metal ports: interrupt masking, core identity, special
 /// registers, and compiler-owned task context switch. These declarations lower on ESP32-S3
-/// (`blood build --target esp32s3`) and bare-metal RISC-V (`riscv32imac` / `riscv32imafc`);
-/// other targets trap if one is reached.
+/// (`blood build --target esp32s3`) and bare-metal RISC-V (`riscv32imac` / `riscv32imafc` /
+/// `riscv64imac` / `riscv64imafdc` / `riscv64imafdcv`); other targets trap if one is reached.
 namespace std.target;
 
 /// Target special registers exposed by `std.target.special_read` / `special_write`.
-/// `PortMode` reads 0 on Xtensa syscall-based context switch and 1 on direct
-/// cooperative RISC-V context switch.
+/// `PortMode` reads 0 on Xtensa syscall-based context switch, 1 on ESP32-C6 RV32 direct
+/// cooperative switch (`SYSTIMER` + `PLIC`), and 2 on RV64 QEMU `virt` direct cooperative
+/// switch (`CLINT` machine timer).
 @derive(Copy)
 pub enum SpecialReg { Ps, Cpenable, Ccount, Ccompare0, Ccompare1, Ccompare2, Interrupt, Intenable, Threadptr, Intclear, PortMode }
 
@@ -26,10 +27,10 @@ priv fn target_special_read_raw(reg: u32) -> u32 = @intrinsic("target_special_re
 priv fn target_special_write_raw(reg: u32, value: u32) = @intrinsic("target_special_write");
 
 @inline
-priv fn target_context_switch_raw(save_out: u32, new_sp: u32) = @intrinsic("target_context_switch");
+priv fn target_context_switch_raw(save_out: u64, new_sp: u64) = @intrinsic("target_context_switch");
 
 @inline
-priv fn target_context_prepare_raw(stack_top: u32, entry: u32, arg: u32, threadptr: u32) -> u32 = @intrinsic("target_context_prepare");
+priv fn target_context_prepare_raw(stack_top: u64, entry: u64, arg: u64, threadptr: u64) -> u64 = @intrinsic("target_context_prepare");
 
 @inline
 priv fn target_halt_raw() = @intrinsic("target_halt");
@@ -38,7 +39,7 @@ priv fn target_halt_raw() = @intrinsic("target_halt");
 priv fn target_syscall_raw() = @intrinsic("target_syscall");
 
 @inline
-priv fn target_fn_addr_raw(entry: fn() -> ()) -> u32 = @intrinsic("target_fn_addr");
+priv fn target_fn_addr_raw(entry: fn() -> ()) -> u64 = @intrinsic("target_fn_addr");
 
 @inline
 priv fn target_start_core1_raw(code: u32) -> u32 = @intrinsic("target_start_core1");
@@ -73,14 +74,15 @@ pub fn special_write(reg: SpecialReg, value: u32) { target_special_write_raw(spe
 /// Low-level restore/handoff: restores the compiler context frame whose saved stack pointer is
 /// `new_sp` (a start frame from `context_prepare` or an interrupt frame). It does not save the
 /// caller's context; use `std.port.context_switch` for task-to-task switching. Never returns.
-pub fn context_switch(save_out: u32, new_sp: u32) { target_context_switch_raw(save_out, new_sp) }
+/// Addresses are pointer-width targets' native addresses zero-extended into `u64`.
+pub fn context_switch(save_out: u64, new_sp: u64) { target_context_switch_raw(save_out, new_sp) }
 
-/// Prepares a new task start frame (208 bytes, 16-byte aligned) at `stack_top` and returns its
-/// saved stack pointer. `stack_top` must be a data-addressable address (DRAM alias on ESP32-S3,
-/// e.g. 0x3FC88000..0x3FCF0000). `entry` is the task entry code address, `arg` is its first
-/// (call4) argument in a6, and `threadptr` is the initial THREADPTR. The start PS is
-/// `PS_UM|PS_EXCM|PS_WOE|PS_CALLINC(1)`; `rfe` clears EXCM and enters windowed ABI code.
-pub fn context_prepare(stack_top: u32, entry: u32, arg: u32, threadptr: u32) -> u32 {
+/// Prepares a new task start frame (208 bytes Xtensa, 128 bytes RV32, 272 bytes RV64 plus
+/// optional vector state, 16-byte aligned) at `stack_top` and returns its saved stack pointer.
+/// `stack_top` is truncated to 32 bits on 32-bit targets. `entry` is the task entry code
+/// address, `arg` is its first argument (`a6` on Xtensa, `a0` on RISC-V), and `threadptr` is
+/// the initial Xtensa THREADPTR (ignored on RISC-V).
+pub fn context_prepare(stack_top: u64, entry: u64, arg: u64, threadptr: u64) -> u64 {
     target_context_prepare_raw(stack_top, entry, arg, threadptr)
 }
 
@@ -95,5 +97,5 @@ pub fn syscall() -> () { target_syscall_raw() }
 /// The runtime provides a dedicated DRAM stack and installs VECBASE/CPENABLE/interrupt masking
 /// on core 1 before entering `entry`; returns false if already started or on non-core-0 callers.
 pub fn start_core1(entry: fn() -> ()) -> bool {
-    target_start_core1_raw(target_fn_addr_raw(entry)) != 0u32
+    target_start_core1_raw(target_fn_addr_raw(entry).to_u32()) != 0u32
 }

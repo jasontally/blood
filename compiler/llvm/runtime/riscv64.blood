@@ -1,0 +1,414 @@
+/// Bare-metal 64-bit RISC-V (`riscv64imac`, `riscv64imafdc`, `riscv64imafdcv`) runtime emitter
+/// over `compiler/llvm/runtime/freestanding.blood`.
+///
+/// Targets QEMU `virt` RAM (0x80000000) and the CLINT machine timer at 10 MHz. Supplies:
+/// - A 64-bit linker-symbol RAM heap page source (`@__blood_heap_start` .. `@__blood_heap_end`).
+/// - A `weak` `_start` entry in `.text.init` that initializes `gp`, `sp`, `tp`, installs the
+///   vectored trap table, copies `.data`/`.tdata` and zeroes `.tbss`/`.bss`, enables the FPU and
+///   vector unit in `mstatus`, calls `main(0, null)`, and hands the return code to
+///   `weak @__blood_bare_metal_exit(i32)`.
+/// - Target helpers for `std.target` / `std.port`: 64-bit GPR frames (256 bytes), optional
+///   `f0`-`f31`/`fcsr` save (528 bytes), and RVV 1.0 whole-register save (`v0`-`v31`, sized by
+///   `vlenb` at run time) plus `vcsr`, a wide-layout 16384-byte port block, task trampoline,
+///   cooperative context switch, and a timer/PLIC interrupt entry.
+/// - Standalone `weak hidden` compiler-rt builtins for soft-float and 128-bit helpers.
+namespace compiler;
+
+/// Bare-metal 64-bit RISC-V runtime emission seam for `RtInput`.
+pub trait Riscv64RtEmit {
+    /// Emit the self-contained bare-metal RV64 shared runtime IR (`rt.ll`).
+    fn emit_riscv64_rt_ir(rt: Self) -> str fails { BodyGap }
+}
+
+impl Riscv64RtEmit for RtInput {
+    fn emit_riscv64_rt_ir(rt: RtInput) -> str fails { BodyGap } {
+        riscv64_rt_ir(rt)?
+    }
+}
+
+priv fn riscv64_rt_ir(rt: RtInput) -> str fails { BodyGap } {
+    if rt.mode is RtMode.Shared {
+        fail BodyGap { reason: "shared runtime is supplied by the host" }
+    }
+    let target = match target_from_name_or_triple(rt.target.trim()) {
+        Option.Some(parsed) if target_is_riscv64(parsed.llvm_target()) => parsed.llvm_target()
+        _ => fail BodyGap { reason: "bare-metal 64-bit RISC-V runtime requires riscv64imac, riscv64imafdc, or riscv64imafdcv, got ${rt.target}" }
+    }
+    let p = target_profile(target)
+    let fpu = p.has_hard_float_f32()
+    let vec = p.has_vector_v()
+    let extra_ir = ""
+    push_riscv64_exit_hook(mut extra_ir)
+    push_riscv64_target_helpers(mut extra_ir, fpu, vec)
+    let extra_attrs = "attributes #3 = { naked nounwind \"no-builtins\" }\n"
+    if rt.mode is RtMode.Program {
+        push_riscv64_start(mut extra_ir, fpu, vec)
+        extra_attrs.push("attributes #2 = { naked noreturn nounwind \"no-builtins\" }\n")
+    }
+    // The 64-bit freestanding runtime provides integer, memory, trap, and soft-float builtins.
+    // Soft-float target (riscv64imac) needs the IEEE-754 sf/df helpers; hard-float targets keep
+    // them weak and unused code is dropped by --gc-sections.
+    if !fpu { push_riscv32_builtins(mut extra_ir) }
+    freestanding_rt_ir(rt, target, riscv64_ram_page_source(), extra_ir, extra_attrs)?
+}
+
+/// RAM heap page source bounded by `@__blood_heap_start` and `@__blood_heap_end` (64-bit).
+priv fn riscv64_ram_page_source() -> FreestandingPageSource {
+    FreestandingPageSource {
+        intrinsics: [],
+        global_decls: "@__blood_heap_start = external hidden global i8\n@__blood_heap_end = external hidden global i8\n",
+        heap_base_sym: "@__blood_heap_start",
+        grow_to_blocks: [
+            ("entry", ["%he = ptrtoint ptr @__blood_heap_end to i64", "%fits = icmp ule i64 %end64, %he", "br i1 %fits, label %ok, label %fail"]),
+            ("ok", ["ret i1 true"]),
+            ("fail", ["ret i1 false"]),
+        ],
+    }
+}
+
+priv fn rv64_line(mut s: str, line: str) {
+    s.push(line)
+    s.push("\\0A")
+}
+
+priv fn rv64_frame_bytes(fpu: bool) -> u32 { if fpu { 528u32 } else { 256u32 } }
+
+/// Saves the RV64 GPR frame at offsets from `sp` (ra 0, tp 8, t0-t2 16..32, s0-s1 40..48,
+/// a0-a7 56..112, s2-s11 120..192, t3-t6 200..224; mepc 232, mstatus 240).
+priv fn rv64_save_gpr(mut s: str, frame_bytes: u32) {
+    rv64_line(mut s, "addi sp, sp, -${frame_bytes}")
+    rv64_line(mut s, "sd ra, 0(sp)")
+    rv64_line(mut s, "sd tp, 8(sp)")
+    rv64_line(mut s, "sd t0, 16(sp)")
+    rv64_line(mut s, "sd t1, 24(sp)")
+    rv64_line(mut s, "sd t2, 32(sp)")
+    rv64_line(mut s, "sd s0, 40(sp)")
+    rv64_line(mut s, "sd s1, 48(sp)")
+    rv64_line(mut s, "sd a0, 56(sp)")
+    rv64_line(mut s, "sd a1, 64(sp)")
+    rv64_line(mut s, "sd a2, 72(sp)")
+    rv64_line(mut s, "sd a3, 80(sp)")
+    rv64_line(mut s, "sd a4, 88(sp)")
+    rv64_line(mut s, "sd a5, 96(sp)")
+    rv64_line(mut s, "sd a6, 104(sp)")
+    rv64_line(mut s, "sd a7, 112(sp)")
+    rv64_line(mut s, "sd s2, 120(sp)")
+    rv64_line(mut s, "sd s3, 128(sp)")
+    rv64_line(mut s, "sd s4, 136(sp)")
+    rv64_line(mut s, "sd s5, 144(sp)")
+    rv64_line(mut s, "sd s6, 152(sp)")
+    rv64_line(mut s, "sd s7, 160(sp)")
+    rv64_line(mut s, "sd s8, 168(sp)")
+    rv64_line(mut s, "sd s9, 176(sp)")
+    rv64_line(mut s, "sd s10, 184(sp)")
+    rv64_line(mut s, "sd s11, 192(sp)")
+    rv64_line(mut s, "sd t3, 200(sp)")
+    rv64_line(mut s, "sd t4, 208(sp)")
+    rv64_line(mut s, "sd t5, 216(sp)")
+    rv64_line(mut s, "sd t6, 224(sp)")
+}
+
+priv fn rv64_restore_gpr(mut s: str, frame_bytes: u32) {
+    rv64_line(mut s, "ld ra, 0(sp)")
+    rv64_line(mut s, "ld tp, 8(sp)")
+    rv64_line(mut s, "ld t1, 24(sp)")
+    rv64_line(mut s, "ld t2, 32(sp)")
+    rv64_line(mut s, "ld s0, 40(sp)")
+    rv64_line(mut s, "ld s1, 48(sp)")
+    rv64_line(mut s, "ld a0, 56(sp)")
+    rv64_line(mut s, "ld a1, 64(sp)")
+    rv64_line(mut s, "ld a2, 72(sp)")
+    rv64_line(mut s, "ld a3, 80(sp)")
+    rv64_line(mut s, "ld a4, 88(sp)")
+    rv64_line(mut s, "ld a5, 96(sp)")
+    rv64_line(mut s, "ld a6, 104(sp)")
+    rv64_line(mut s, "ld a7, 112(sp)")
+    rv64_line(mut s, "ld s2, 120(sp)")
+    rv64_line(mut s, "ld s3, 128(sp)")
+    rv64_line(mut s, "ld s4, 136(sp)")
+    rv64_line(mut s, "ld s5, 144(sp)")
+    rv64_line(mut s, "ld s6, 152(sp)")
+    rv64_line(mut s, "ld s7, 160(sp)")
+    rv64_line(mut s, "ld s8, 168(sp)")
+    rv64_line(mut s, "ld s9, 176(sp)")
+    rv64_line(mut s, "ld s10, 184(sp)")
+    rv64_line(mut s, "ld s11, 192(sp)")
+    rv64_line(mut s, "ld t3, 200(sp)")
+    rv64_line(mut s, "ld t4, 208(sp)")
+    rv64_line(mut s, "ld t5, 216(sp)")
+    rv64_line(mut s, "ld t6, 224(sp)")
+    rv64_line(mut s, "ld t0, 16(sp)")
+    rv64_line(mut s, "addi sp, sp, ${frame_bytes}")
+    rv64_line(mut s, "mret")
+}
+
+priv fn rv64_save_fp(mut s: str) {
+    for i in 0..32u32 {
+        rv64_line(mut s, "fsd f${i}, ${256u32 + i * 8u32}(sp)")
+    }
+    rv64_line(mut s, "frcsr t0")
+    rv64_line(mut s, "sd t0, 512(sp)")
+}
+
+priv fn rv64_restore_fp(mut s: str) {
+    for i in 0..32u32 {
+        rv64_line(mut s, "fld f${i}, ${256u32 + i * 8u32}(sp)")
+    }
+    rv64_line(mut s, "ld t0, 512(sp)")
+    rv64_line(mut s, "fscsr t0")
+}
+
+/// RVV 1.0 whole-register save below the GPR frame: `sp0` stays in `t6` before the call; the
+/// vector base is `align_down(sp0 - 32*vlenb - 16, vlenb)`, holding `v0..v31` at `i*vlenb`
+/// and `vcsr` at `32*vlenb`. Clobbers `t0`-`t4`, all already saved in the GPR frame.
+priv fn rv64_save_vec(mut s: str) {
+    rv64_line(mut s, "csrr t0, vlenb")
+    rv64_line(mut s, "slli t1, t0, 5")
+    rv64_line(mut s, "sub sp, sp, t1")
+    rv64_line(mut s, "addi sp, sp, -16")
+    rv64_line(mut s, "neg t3, t0")
+    rv64_line(mut s, "and sp, sp, t3")
+    rv64_line(mut s, "add t2, sp, t1")
+    rv64_line(mut s, "csrr t3, vcsr")
+    rv64_line(mut s, "sd t3, 0(t2)")
+    rv64_line(mut s, "vsetvli zero, zero, e8, m8, ta, ma")
+    rv64_line(mut s, "mv t2, sp")
+    for i in 0..32u32 {
+        rv64_line(mut s, "vs1r.v v${i}, (t2)")
+        if i < 31u32 { rv64_line(mut s, "add t2, t2, t0") }
+    }
+}
+
+/// Restores the vector area relative to the GPR frame pointer in `sp`. Clobbers `t0`-`t4`.
+priv fn rv64_restore_vec(mut s: str) {
+    rv64_line(mut s, "csrr t0, vlenb")
+    rv64_line(mut s, "slli t1, t0, 5")
+    rv64_line(mut s, "sub t2, sp, t1")
+    rv64_line(mut s, "addi t2, t2, -16")
+    rv64_line(mut s, "neg t3, t0")
+    rv64_line(mut s, "and t2, t2, t3")
+    rv64_line(mut s, "vsetvli zero, zero, e8, m8, ta, ma")
+    rv64_line(mut s, "mv t3, t2")
+    for i in 0..32u32 {
+        rv64_line(mut s, "vl1r.v v${i}, (t3)")
+        if i < 31u32 { rv64_line(mut s, "add t3, t3, t0") }
+    }
+    rv64_line(mut s, "add t3, t2, t1")
+    rv64_line(mut s, "ld t4, 0(t3)")
+    rv64_line(mut s, "csrw vcsr, t4")
+}
+
+/// Target primitives for `std.target` / `std.port` on RV64 (`PortMode == 2`): interrupt mask,
+/// single-core id, CSRs, 64-bit context prepare/switch, halt, port block, task trampoline, and a
+/// 256-byte aligned 32-entry vectored trap table. The timer dispatcher handles machine timer
+/// interrupts (`mcause` 7) by re-arming `mtimecmp` and calling the tick handler.
+priv fn push_riscv64_target_helpers(mut out: str, fpu: bool, vec: bool) {
+    let fbytes = rv64_frame_bytes(fpu)
+    out.push("define weak hidden i32 @__blood_riscv_irq_save() #0 {\nentry:\n  %v = call i64 asm sideeffect \"csrrci $0, mstatus, 8\", \"=r,~{memory}\"()\n  %r = trunc i64 %v to i32\n  ret i32 %r\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_irq_restore(i32 %level) #0 {\nentry:\n  %b = and i32 %level, 8\n  %nz = icmp ne i32 %b, 0\n  br i1 %nz, label %en, label %dis\nen:\n  call void asm sideeffect \"csrsi mstatus, 8\", \"~{memory}\"()\n  ret void\ndis:\n  call void asm sideeffect \"csrci mstatus, 8\", \"~{memory}\"()\n  ret void\n}\n\n")
+    out.push("define weak hidden i32 @__blood_riscv_core_id() #0 {\nentry:\n  ret i32 0\n}\n\n")
+    out.push("define weak hidden i32 @__blood_riscv_special_read(i32 %reg) #0 {\nentry:\n  switch i32 %reg, label %bad [ i32 0, label %r0 i32 2, label %r2 i32 6, label %r6 i32 7, label %r7 i32 9, label %r9 i32 10, label %r10 ]\nr0:\n  %v0 = call i64 asm sideeffect \"csrr $0, mstatus\", \"=r,~{memory}\"()\n  %t0 = trunc i64 %v0 to i32\n  br label %done\nr2:\n  %v2 = call i64 asm sideeffect \"rdcycle $0\", \"=r,~{memory}\"()\n  %t2 = trunc i64 %v2 to i32\n  br label %done\nr6:\n  br label %done\nr7:\n  %v7 = call i64 asm sideeffect \"csrr $0, mie\", \"=r,~{memory}\"()\n  %t7 = trunc i64 %v7 to i32\n  br label %done\nr9:\n  br label %done\nr10:\n  br label %done\ndone:\n  %res = phi i32 [ %t0, %r0 ], [ %t2, %r2 ], [ 0, %r6 ], [ %t7, %r7 ], [ 0, %r9 ], [ 2, %r10 ]\n  ret i32 %res\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_special_write(i32 %reg, i32 %val) #0 {\nentry:\n  switch i32 %reg, label %bad [ i32 0, label %w0 i32 7, label %w7 i32 9, label %w9 ]\nw0:\n  %z0 = zext i32 %val to i64\n  call void asm sideeffect \"csrw mstatus, $0\", \"r,~{memory}\"(i64 %z0)\n  ret void\nw7:\n  %z7 = zext i32 %val to i64\n  call void asm sideeffect \"csrw mie, $0\", \"r,~{memory}\"(i64 %z7)\n  ret void\nw9:\n  ret void\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_halt() noreturn nounwind {\nentry:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\nhalt:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_syscall() #0 {\nentry:\n  call void asm sideeffect \"ecall\", \"~{memory}\"()\n  ret void\n}\n\n")
+    out.push("@__blood_riscv_port_block = internal global [16384 x i8] zeroinitializer, align 16\n")
+    out.push("define weak hidden i64 @__blood_riscv_port_root_addr() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_port_block to i64\n  ret i64 %p\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_task_trampoline(i64 %slot) #0 {\nentry:\n  %slotp = inttoptr i64 %slot to ptr\n  %codep = getelementptr inbounds i8, ptr %slotp, i64 24\n  %code64 = load i64, ptr %codep, align 8\n  %argp = getelementptr inbounds i8, ptr %slotp, i64 32\n  %arg64 = load i64, ptr %argp, align 8\n  %arg32 = trunc i64 %arg64 to i32\n  %fn = inttoptr i64 %code64 to ptr\n  call fastcc void %fn(i32 %arg32, ptr null)\n  call void @__blood_riscv_halt()\n  unreachable\n}\n\n")
+    out.push("define weak hidden i64 @__blood_riscv_task_trampoline_addr() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_task_trampoline to i64\n  ret i64 %p\n}\n\n")
+
+    // context_prepare: zero a 64-bit frame at top - F; mepc = entry, a0 = slot arg, and the
+    // restored mstatus has MPP = M, MPIE = 1, plus FS/VS = Initial for enabled FP/vector units.
+    let init_mstatus: u32 = 0x1880u32 | (if fpu { 0x2000u32 } else { 0u32 }) | (if vec { 0x200u32 } else { 0u32 })
+    out.push("define weak hidden i64 @__blood_riscv_context_prepare(i64 %stack_top, i64 %entry_pc, i64 %arg, i64 %threadptr) #0 {\nentry:\n")
+    out.push("  %top = and i64 %stack_top, -16\n  %sp = sub i64 %top, ${fbytes}\n  %p = inttoptr i64 %sp to ptr\n")
+    for off in 0..(fbytes / 8u32) {
+        out.push("  %z${off} = add i64 0, 0\n  %zp${off} = getelementptr inbounds i8, ptr %p, i64 ${off * 8}\n  store i64 %z${off}, ptr %zp${off}, align 8\n")
+    }
+    out.push("  %mepcp = getelementptr inbounds i8, ptr %p, i64 232\n  store i64 %entry_pc, ptr %mepcp, align 8\n")
+    out.push("  %a0p = getelementptr inbounds i8, ptr %p, i64 56\n  store i64 %arg, ptr %a0p, align 8\n")
+    // Inherit the creator's thread pointer (tp) when threadptr is zero so new tasks reach
+    // the same TLS block; Blood globals on freestanding RV64 live in .tdata/.tbss.
+    out.push("  %tpcur = call i64 asm sideeffect \"mv $0, tp\", \"=r\"()\n  %tpset = icmp ne i64 %threadptr, 0\n  %tpval = select i1 %tpset, i64 %threadptr, i64 %tpcur\n  %tpp = getelementptr inbounds i8, ptr %p, i64 8\n  store i64 %tpval, ptr %tpp, align 8\n")
+    out.push("  %msp = getelementptr inbounds i8, ptr %p, i64 240\n  store i64 ${init_mstatus}, ptr %msp, align 8\n")
+    out.push("  ret i64 %sp\n}\n\n")
+
+    // Shared restore: vectors/FP first (using t regs before they are loaded), then mepc/mstatus,
+    // then GPRs, drop the frame, and mret.
+    let rs: str = ""
+    if vec { rv64_restore_vec(mut rs) }
+    if fpu { rv64_restore_fp(mut rs) }
+    rv64_line(mut rs, "ld t0, 232(sp)")
+    rv64_line(mut rs, "csrw mepc, t0")
+    rv64_line(mut rs, "ld t0, 240(sp)")
+    rv64_line(mut rs, "csrw mstatus, t0")
+    if fpu { rv64_line(mut rs, "li t0, 0x2000"); rv64_line(mut rs, "csrs mstatus, t0") }
+    if vec { rv64_line(mut rs, "li t0, 0x200"); rv64_line(mut rs, "csrs mstatus, t0") }
+    rv64_restore_gpr(mut rs, fbytes)
+    out.push("define weak hidden void @__blood_riscv_restore_frame() #3 {\nentry:\n  call void asm sideeffect \"${rs}\", \"~{memory}\"()\n  unreachable\n}\n\n")
+
+    // Cooperative switch: save the caller's frame, mepc/mstatus, optionally FP/vector state,
+    // store the frame pointer to *save_out, load target frame sp, restore through mret.
+    let sw: str = ""
+    rv64_save_gpr(mut sw, fbytes)
+    if fpu { rv64_save_fp(mut sw) }
+    rv64_line(mut sw, "csrr t0, mstatus")
+    rv64_line(mut sw, "li t1, -137")
+    rv64_line(mut sw, "and t0, t0, t1")
+    rv64_line(mut sw, "li t1, 0x1800")
+    rv64_line(mut sw, "or t0, t0, t1")
+    rv64_line(mut sw, "sd t0, 240(sp)")
+    rv64_line(mut sw, "sd ra, 232(sp)")
+    rv64_line(mut sw, "mv t6, sp")
+    if vec { rv64_save_vec(mut sw) }
+    rv64_line(mut sw, "sd t6, 0(a0)")
+    rv64_line(mut sw, "mv sp, a1")
+    rv64_line(mut sw, "j __blood_riscv_restore_frame")
+    out.push("define weak hidden void @__blood_riscv_context_switch(i64 %save_out, i64 %new_sp) #3 {\nentry:\n  call void asm sideeffect \"${sw}\", \"~{memory}\"()\n  unreachable\n}\n\n")
+
+    // Exception entry: halt until reset.
+    let ex: str = ""
+    rv64_line(mut ex, "1:")
+    rv64_line(mut ex, "wfi")
+    rv64_line(mut ex, "j 1b")
+    out.push("define weak hidden void @__blood_riscv_exception_entry() #3 {\nentry:\n  call void asm sideeffect \"${ex}\", \"\"()\n  unreachable\n}\n\n")
+
+    // Interrupt entry: save the full frame (GPR + FP + vector), record mepc/mstatus, call the
+    // dispatcher with (frame_sp, mcause), restore the returned frame through mret.
+    let iv: str = ""
+    rv64_save_gpr(mut iv, fbytes)
+    if fpu { rv64_save_fp(mut iv) }
+    rv64_line(mut iv, "csrr t0, mepc")
+    rv64_line(mut iv, "sd t0, 232(sp)")
+    rv64_line(mut iv, "csrr t0, mstatus")
+    rv64_line(mut iv, "sd t0, 240(sp)")
+    rv64_line(mut iv, "mv t6, sp")
+    if vec { rv64_save_vec(mut iv) }
+    rv64_line(mut iv, "mv a0, t6")
+    rv64_line(mut iv, "csrr a1, mcause")
+    rv64_line(mut iv, "call __blood_riscv_isr_dispatch")
+    rv64_line(mut iv, "mv sp, a0")
+    rv64_line(mut iv, "j __blood_riscv_restore_frame")
+    out.push("define weak hidden void @__blood_riscv_interrupt_entry() #3 {\nentry:\n  call void asm sideeffect \"${iv}\", \"~{memory}\"()\n  unreachable\n}\n\n")
+
+    // 32-entry vectored table, 256-byte aligned (mtvec mode = 1): entry 0 = exception, entries
+    // 1..31 = synchronous/async codes (machine timer = 7, machine external = 11).
+    let vt: str = ""
+    rv64_line(mut vt, ".option push")
+    rv64_line(mut vt, ".option norvc")
+    rv64_line(mut vt, "j __blood_riscv_exception_entry")
+    for _i in 1..32u32 {
+        rv64_line(mut vt, "j __blood_riscv_interrupt_entry")
+    }
+    rv64_line(mut vt, ".option pop")
+    out.push("define weak hidden void @__blood_riscv_vector_table() #3 section \".vectors\" align 256 {\nentry:\n  call void asm sideeffect \"${vt}\", \"\"()\n  unreachable\n}\n\n")
+    out.push("define weak hidden void @__blood_riscv_vectors_install() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_vector_table to i64\n  %m = or i64 %p, 1\n  call void asm sideeffect \"csrw mtvec, $0\", \"r,~{memory}\"(i64 %m)\n  ret void\n}\n\n")
+
+    // Pure-IR ISR dispatcher for the wide port block (16384 bytes): tick slot at 8224 holds
+    // handler u64 and period u64; current/deferred at 8192/8200; ISR flag at 8208; wide context
+    // slots (64 bytes) start at 1024 with sp at +0.
+    out.push("define weak hidden i64 @__blood_riscv_isr_dispatch(i64 %frame_sp, i64 %mcause) #0 {\nentry:\n")
+    out.push("  %base = ptrtoint ptr @__blood_riscv_port_block to i64\n")
+    out.push("  %isrf = add i64 %base, 8208\n  %isrp = inttoptr i64 %isrf to ptr\n  store i32 1, ptr %isrp, align 4\n")
+    out.push("  %code64 = and i64 %mcause, 255\n  %iscode7 = icmp eq i64 %code64, 7\n  %isint = icmp slt i64 %mcause, 0\n  %istick = and i1 %iscode7, %isint\n  br i1 %istick, label %tick, label %generic\n")
+    out.push("tick:\n  %mcp = inttoptr i64 33570816 to ptr\n  %tsf = add i64 %base, 8224\n  %tsp = inttoptr i64 %tsf to ptr\n  %th = load i64, ptr %tsp, align 8\n  %thz = icmp eq i64 %th, 0\n  br i1 %thz, label %tick_disarm, label %tick_rearm\n")
+    out.push("tick_rearm:\n  %mtp = inttoptr i64 33603576 to ptr\n  %now = load volatile i64, ptr %mtp, align 8\n  %php = getelementptr inbounds i8, ptr %tsp, i64 8\n  %per = load i64, ptr %php, align 8\n  %next = add i64 %now, %per\n  store volatile i64 %next, ptr %mcp, align 8\n  %tfn = inttoptr i64 %th to ptr\n  call fastcc void %tfn(ptr null)\n  br label %after_handler\n")
+    out.push("tick_disarm:\n  store volatile i64 -1, ptr %mcp, align 8\n  br label %after_handler\n")
+    out.push("generic:\n  br label %after_handler\n")
+    out.push("after_handler:\n  %df = add i64 %base, 8200\n  %dp = inttoptr i64 %df to ptr\n  %target = load i32, ptr %dp, align 4\n")
+    out.push("  %tnz = icmp ne i32 %target, 0\n  br i1 %tnz, label %try_switch, label %no_switch\n")
+    out.push("try_switch:\n  store i32 0, ptr %dp, align 4\n  %cf = add i64 %base, 8192\n  %cp = inttoptr i64 %cf to ptr\n  %cur = load i32, ptr %cp, align 4\n")
+    out.push("  %curz = icmp eq i32 %cur, 0\n  br i1 %curz, label %cur_boot, label %cur_ready\n")
+    out.push("cur_boot:\n  store i32 1, ptr %cp, align 4\n  br label %cur_ready\n")
+    out.push("cur_ready:\n  %curraw = phi i32 [ %cur, %try_switch ], [ 1, %cur_boot ]\n")
+    out.push("  %curid = and i32 %curraw, 255\n  %curidx = sub i32 %curid, 1\n  %curidx64 = zext i32 %curidx to i64\n  %curoff = mul i64 %curidx64, 64\n")
+    out.push("  %sb = add i64 %base, 1024\n  %cslot = add i64 %sb, %curoff\n  %csp = inttoptr i64 %cslot to ptr\n")
+    out.push("  store i64 %frame_sp, ptr %csp, align 8\n")
+    out.push("  %tgtid = and i32 %target, 255\n  %tlo = icmp uge i32 %tgtid, 1\n  %thi = icmp ule i32 %tgtid, 111\n  %tok = and i1 %tlo, %thi\n")
+    out.push("  br i1 %tok, label %target_ok, label %no_switch\n")
+    out.push("target_ok:\n  %tidx = sub i32 %tgtid, 1\n  %tidx64 = zext i32 %tidx to i64\n  %toff = mul i64 %tidx64, 64\n  %tslot = add i64 %sb, %toff\n")
+    out.push("  %tp = inttoptr i64 %tslot to ptr\n  %tsp2 = load i64, ptr %tp, align 8\n  %tsz = icmp eq i64 %tsp2, 0\n")
+    out.push("  br i1 %tsz, label %no_switch, label %switch_commit\n")
+    out.push("switch_commit:\n  store i32 %target, ptr %cp, align 4\n  store i32 0, ptr %isrp, align 4\n  ret i64 %tsp2\n")
+    out.push("no_switch:\n  store i32 0, ptr %isrp, align 4\n  ret i64 %frame_sp\n}\n\n")
+
+    out.push("@llvm.used = appending global [6 x ptr] [ptr @__blood_riscv_vector_table, ptr @__blood_riscv_interrupt_entry, ptr @__blood_riscv_exception_entry, ptr @__blood_riscv_restore_frame, ptr @__blood_riscv_isr_dispatch, ptr @__blood_riscv_vectors_install], section \"llvm.metadata\"\n\n")
+}
+
+/// Default weak bare-metal exit hook: halts the core in a `wfi` loop.
+priv fn push_riscv64_exit_hook(mut out: str) {
+    out.push("define weak void @__blood_bare_metal_exit(i32 %code) noreturn #0 {\nentry:\n  br label %halt\nhalt:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\n}\n\n")
+}
+
+/// Weak bare-metal `_start` entry placed in `.text.init` for `RtMode.Program` executables.
+priv fn push_riscv64_start(mut out: str, fpu: bool, vec: bool) {
+    let fpu_init = if fpu {
+        "  li t0, 0x2000\\0A  csrs mstatus, t0\\0A  fscsr zero\\0A"
+    } else {
+        ""
+    }
+    let vec_init = if vec {
+        "  li t0, 0x200\\0A  csrs mstatus, t0\\0A  vsetvli zero, zero, e8, m1, ta, ma\\0A"
+    } else {
+        ""
+    }
+    out.push("declare i32 @main(i32, ptr)\n")
+    out.push("define weak void @_start() #2 section \".text.init\" {\nentry:\n")
+    out.push("  call void asm sideeffect \"")
+    out.push(".option push\\0A")
+    out.push(".option norelax\\0A")
+    out.push("  la gp, __global_pointer$$$$\\0A")
+    out.push(".option pop\\0A")
+    out.push("  la sp, __stack_top\\0A")
+    out.push("  call __blood_riscv_vectors_install\\0A")
+    out.push("  la tp, __tdata_start\\0A")
+    out.push("  la t0, __data_start\\0A")
+    out.push("  la t1, __data_end\\0A")
+    out.push("  la t2, __data_load\\0A")
+    out.push("  beq t0, t2, 2f\\0A")
+    out.push("1:\\0A")
+    out.push("  bgeu t0, t1, 2f\\0A")
+    out.push("  lbu t3, 0(t2)\\0A")
+    out.push("  sb t3, 0(t0)\\0A")
+    out.push("  addi t0, t0, 1\\0A")
+    out.push("  addi t2, t2, 1\\0A")
+    out.push("  j 1b\\0A")
+    out.push("2:\\0A")
+    out.push("  la t0, __tdata_start\\0A")
+    out.push("  la t1, __tdata_end\\0A")
+    out.push("  la t2, __tdata_load\\0A")
+    out.push("  beq t0, t2, 4f\\0A")
+    out.push("3:\\0A")
+    out.push("  bgeu t0, t1, 4f\\0A")
+    out.push("  lbu t3, 0(t2)\\0A")
+    out.push("  sb t3, 0(t0)\\0A")
+    out.push("  addi t0, t0, 1\\0A")
+    out.push("  addi t2, t2, 1\\0A")
+    out.push("  j 3b\\0A")
+    out.push("4:\\0A")
+    out.push("  la t0, __tbss_start\\0A")
+    out.push("  la t1, __tbss_end\\0A")
+    out.push("5:\\0A")
+    out.push("  bgeu t0, t1, 6f\\0A")
+    out.push("  sb zero, 0(t0)\\0A")
+    out.push("  addi t0, t0, 1\\0A")
+    out.push("  j 5b\\0A")
+    out.push("6:\\0A")
+    out.push("  la t0, __bss_start\\0A")
+    out.push("  la t1, __bss_end\\0A")
+    out.push("7:\\0A")
+    out.push("  bgeu t0, t1, 8f\\0A")
+    out.push("  sb zero, 0(t0)\\0A")
+    out.push("  addi t0, t0, 1\\0A")
+    out.push("  j 7b\\0A")
+    out.push("8:\\0A")
+    out.push(fpu_init)
+    out.push(vec_init)
+    out.push("  li a0, 0\\0A")
+    out.push("  li a1, 0\\0A")
+    out.push("  call main\\0A")
+    out.push("  call __blood_bare_metal_exit\\0A")
+    out.push("9:\\0A")
+    out.push("  wfi\\0A")
+    out.push("  j 9b\\0A")
+    out.push("\", \"\"()\n  unreachable\n}\n\n")
+}

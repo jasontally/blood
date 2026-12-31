@@ -172,7 +172,8 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> 
             if isa is .WasmSimd128 && crypto.wasm_simd128 { ("@__blood_sha256_wasm_v128", .WasmV128) } else { ("@__blood_sha256_scalar", .Scalar) }
         }
         LlvmTarget.Esp32s3 => ("@__blood_sha256_scalar", Sha256Decl.Scalar)
-        LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc => ("@__blood_sha256_scalar", Sha256Decl.Scalar)
+        LlvmTarget.Riscv32Imac | LlvmTarget.Riscv32Imafc
+        | LlvmTarget.Riscv64Imac | LlvmTarget.Riscv64Imafdc | LlvmTarget.Riscv64Imafdcv => ("@__blood_sha256_scalar", Sha256Decl.Scalar)
     }
 }
 

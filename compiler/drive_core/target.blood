@@ -60,6 +60,12 @@ pub const ESP32S3: Target = Target { spec: .Esp32s3 }
 pub const RISCV32_IMAC: Target = Target { spec: .Riscv32Imac }
 /// Bare-metal 32-bit RISC-V (`RV32IMAFC`, hardware single-precision FPU `ilp32f` ABI; e.g. ESP32-P4/S31).
 pub const RISCV32_IMAFC: Target = Target { spec: .Riscv32Imafc }
+/// Bare-metal 64-bit RISC-V (`RV64IMAC`, soft-float `lp64` ABI; QEMU `virt`).
+pub const RISCV64_IMAC: Target = Target { spec: .Riscv64Imac }
+/// Bare-metal 64-bit RISC-V (`RV64IMAFDC`, hardware double-precision FPU `lp64d` ABI; QEMU `virt`).
+pub const RISCV64_IMAFDC: Target = Target { spec: .Riscv64Imafdc }
+/// Bare-metal 64-bit RISC-V (`RV64IMAFDCV`, `lp64d` ABI with the V 1.0 vector extension; QEMU `virt`).
+pub const RISCV64_IMAFDCV: Target = Target { spec: .Riscv64Imafdcv }
 
 /// Why `Target.parse` rejected its text: it names no target Blood builds for.
 @derive(std.Eq, std.Show)
@@ -189,6 +195,18 @@ pub fn Target.is_riscv32(t: Target) -> bool {
     t.profile().is_riscv32()
 }
 
+/// Whether `t` targets 64-bit RISC-V (`riscv64imac`, `riscv64imafdc`, or `riscv64imafdcv`).
+@budget(max_heap_allocs: 0)
+pub fn Target.is_riscv64(t: Target) -> bool {
+    t.profile().is_riscv64()
+}
+
+/// Whether `t` targets any bare-metal RISC-V (32-bit or 64-bit).
+@budget(max_heap_allocs: 0)
+pub fn Target.is_riscv(t: Target) -> bool {
+    t.is_riscv32() || t.is_riscv64()
+}
+
 /// The target `text` names: one of the nineteen short names (`macos-arm64`, `wasm32-wasi`,
 /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
 /// one of the three bare WebAssembly spellings (`wasm32`, `wasi`, `wasip1`), or an LLVM triple
@@ -229,6 +247,9 @@ pub fn Target.llvm_triple(t: Target) -> str {
 pub fn run_target_refusal(target: Target) -> Option<str> {
     if target.is_xtensa() {
         return .Some("target '${target.triple()}' is a bare-metal Xtensa target and cannot run directly on this host; build with `blood build --target ${target.profile().spelling()}` and flash it with the ESP-IDF toolchain or run it in an Xtensa simulator")
+    }
+    if target.is_riscv64() {
+        return .Some("target '${target.triple()}' is a bare-metal RISC-V target and cannot run directly on this host; build with `blood build --target ${target.profile().spelling()}` and run in qemu-system-riscv64 or flash to hardware")
     }
     if target.is_riscv32() {
         return .Some("target '${target.triple()}' is a bare-metal RISC-V target and cannot run directly on this host; build with `blood build --target ${target.profile().spelling()}` and run in qemu-system-riscv32 or flash to hardware")
