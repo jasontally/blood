@@ -8,6 +8,7 @@ docs/features/ownership-spec.md	8000
 docs/guide/README.md	2900
 docs/invariants.md	8192
 docs/releasing.md	8500
+docs/riscv32.md	6000
 docs/style.md	34000
 docs/targets.md	6500
 docs/windows-bootstrap.md	5500

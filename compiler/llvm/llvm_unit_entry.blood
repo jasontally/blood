@@ -56,7 +56,7 @@ priv fn entry_test_done_open_flags(target: LlvmTarget) -> Option<i32> {
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .X86_64))
         .Aarch64Linux | .Aarch64Android =>
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .Aarch64))
-        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi | .Esp32s3 => .None
+        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi | .Esp32s3 | .Riscv32Imac | .Riscv32Imafc => .None
     }
 }
 
@@ -1253,7 +1253,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         add_rt_syms(mut meta.tls, ["@__blood_arena_base", "@__blood_arena_wm"])
     }
     let out = "source_filename = \"blood\"\n"
-    push_target_header(mut out, target, spec.target)
+    push_target_header(mut out, target, llvm_ir_triple(target, spec.target))
     push_tracked_rt_decls(mut out, spec.rt_decls, meta, target_ptr_width(target))?
     if spec.kind is .TestBatch && !target_is_wasm(target) {
         if missing_test_skip_hook_decl(spec.rt_decls, spec.rt_mode, target) is .Some(line) {
@@ -1345,7 +1345,7 @@ priv fn push_entry_blames_linkage(mut out: str, blames: Vec<EntryBlame>, target:
 }
 
 priv fn unit_library_metadata_linkage(target: str, llvm_target: LlvmTarget, blames: Vec<EntryBlame>, linkage: str) -> str {
-    let out = "source_filename = \"blood\"\n${target_header(llvm_target, target)}"
+    let out = "source_filename = \"blood\"\n${target_header(llvm_target, llvm_ir_triple(llvm_target, target))}"
     push_entry_blames_linkage(mut out, blames, llvm_target, linkage)
     out
 }
