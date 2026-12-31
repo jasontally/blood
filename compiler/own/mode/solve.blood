@@ -1064,7 +1064,7 @@ priv fn mode_call_lends(g: blood.cfg.Cfg, domains: BodyDomains, oracle: CalleeOr
                 // `own_entry_held`), never its storage: `let r = m.get(k)?` owns `r`.
                 // A copied read-only bound restricts element access, not result storage.
                 // `Storage` beside either source still lends.
-                if source is blood.OriginSource.Held { .. } | blood.OriginSource.CopiedReadOnly { continue }
+                if source is blood.OriginSource.Held { .. } | blood.OriginSource.CopiedReadOnly | blood.OriginSource.Pinned { continue }
                 return true
             }
         }

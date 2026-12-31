@@ -1634,6 +1634,8 @@ test "drive cli: build default output naming covers executables, wasm, libraries
     assert cli_build_default_out("demo.main", cdylib, "wasm32") is Option.Some("demo.wasm")
     assert cli_build_default_out("demo.main", staticlib, "x86_64-unknown-linux-gnu") is Option.Some("libdemo.a")
     assert cli_build_default_out("demo.main", staticlib, "windows-x64") is Option.Some("demo.lib")
+    assert cli_build_default_out("demo.main", exe, "esp32s3") is Option.Some("demo.elf")
+    assert cli_build_default_out("demo.main", staticlib, "esp32s3") is Option.Some("libdemo.a")
 }
 
 test "drive cli: explicit -o appends .exe only for extensionless Windows executable builds" {

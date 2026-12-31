@@ -483,6 +483,7 @@ pub fn type_arg_facts(g: Cfg, env: blood.Sigs) -> TypeArgFacts {
                 if out.langs.lookup(k) is Option.None { out.langs.insert(k, type_lang_of(env, g.types, type_args[0])) }
             }
             blood.intrinsics.IntrinsicId.RtSliceMutAt => { if type_lendable(env, g.types, type_args[0]) { let _ = out.lendable.insert(k) } }
+            blood.intrinsics.IntrinsicId.TargetRootSlice => { let _ = out.lendable.insert(k) }
             _ => ()
         }
     }

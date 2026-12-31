@@ -930,6 +930,8 @@ pub struct BirFunction {
     target_features: u16 = 0u16,
     /// Typed fork-cleanup protocol role; kept trailing so `counted` stays field 0.
     pub fork_role: ForkRole = ForkRole.Ordinary,
+    /// `DefFn.section`: explicit code section for the emitted function.
+    section: Option<str> = Option<str>.None,
 }
 
 pub struct BirFunctionEntry { def: u32, function: BirFunction }

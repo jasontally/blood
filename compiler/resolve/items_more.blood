@@ -203,6 +203,8 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
     let target_features: u16 = 0u16
     let target_features_span: Option<blood.TextSpan> = Option.None
     let signal_safe = false
+    let section: Option<str> = Option.None
+    let section_span: Option<blood.TextSpan> = Option.None
     let interpolator = false
     let interpolator_span: Option<blood.TextSpan> = Option.None
     for a in it.attrs { match a.path {
@@ -316,6 +318,23 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
             }
             target_features_span = Option.Some(a.span)
         }
+        "section" => {
+            if policy is ExportPolicy.Forbidden { fail word_reject(blood.Code.Syntax, a.span, "@section is only valid on top-level functions") }
+            if section_span is Option.Some(prev) { fail dup_reject_at(a.span, prev, "duplicate @section attribute; a function is placed in one section") }
+            if a.args.len() != 1 || a.args[0].key != "" || a.args[0].value.index() >= c.s.exprs.len() {
+                fail word_reject(.Syntax, a.span, "@section expects one string literal section name, e.g. @section(\".iram1.text\")")
+            }
+            let blood.SurfaceExprKind.Lit { spelling } = c.s.exprs[a.args[0].value.index()].kind else {
+                fail word_reject(.Syntax, a.span, "@section expects one string literal section name")
+            }
+            if !blood.is_string_literal(spelling) { fail word_reject(.Syntax, a.span, "@section expects one string literal section name") }
+            let name = attr_text(spelling, a.span)?
+            if !blood.section_name_ok(name) {
+                fail word_reject(.Syntax, a.span, "invalid @section name `$name`: expected a non-empty section name of ASCII letters, digits, '.', '_' or '-' without spaces or quotes")
+            }
+            section = Option.Some(name)
+            section_span = Option.Some(a.span)
+        }
         "interpolator" => {
             if policy is ExportPolicy.Forbidden { fail word_reject(blood.Code.Syntax, a.span, "@interpolator is only valid on a top-level function") }
             if it.intrinsic is Option.Some { fail word_reject(blood.Code.InvalidIntrinsicSignature, a.span, "@interpolator cannot be placed on an @intrinsic function") }
@@ -339,7 +358,7 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
             fail word_reject(blood.Code.UnsupportedType, at, "@target_feature cannot be placed on an @export or @c_fn function; C callers do not run Blood's runtime feature check")
         }
     }
-    FnHead { func: blood.DefFn { type_params: move sig.generics, budget, todo, params, ret: rt, from_clause, errors, services, pre, post, body: std.meta.Expr { id: c.d.exprs.len() }, overflow, always_inline: inline_always, inline_hint, cold: cold_fn, inline_never, export_name, target_mask, signal_safe, interpolator, target_features }, scope }
+    FnHead { func: blood.DefFn { type_params: move sig.generics, budget, todo, params, ret: rt, from_clause, errors, services, pre, post, body: std.meta.Expr { id: c.d.exprs.len() }, overflow, always_inline: inline_always, inline_hint, cold: cold_fn, inline_never, export_name, target_mask, signal_safe, interpolator, target_features, section }, scope }
 }
 
 /// The expression holding one `@target` argument's OS string: `os = "linux"` (`Assign`) or

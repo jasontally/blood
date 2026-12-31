@@ -20,6 +20,23 @@ https://github.com/user-attachments/assets/57507bdd-90f0-4909-9957-9301376fa681
 > **Blood is early pre-alpha and will change a lot, with no backward compatibility before 1.0.**
 > The ownership checker has [known gaps](.github/SECURITY.md#what-blood-does-and-doesnt-protect). For cryptography and TLS, see [Cryptography and TLS](#cryptography-and-tls).
 
+> [!NOTE]
+> **PureBlooded ESP32-S3 fork branch.** This branch (`pureblooded-target`, based on
+> Blood v0.0.29) adds the bare-metal `esp32s3` (Xtensa LX7) target and the
+> `std.hw` / `std.target` / `std.port` / `@section` primitives used by the
+> [PureBlooded ESP32-S3 stack](https://github.com/jasontally/PureBloodedRTOS).
+> See [docs/pureblooded-target.md](docs/pureblooded-target.md) and
+> [docs/xtensa.md](docs/xtensa.md). Build the compiler with a bootstrap Blood
+> compiler, then seal its std store:
+>
+> ```sh
+> blood build --dev blood.drive.main -o /path/to/blood-dev
+> /path/to/blood-dev build --std-store /path/to/stdstore
+> ```
+>
+> Tested on ESP32-S3 (dual-core Xtensa LX7). ESP32-C6 (RISC-V, RV32IMAC)
+> support and testing is in progress.
+
 Blood is a general-purpose programming language. It compiles to native code and WebAssembly.
 
 - **Incremental checks.** `blood check` reuses earlier results, and `blood test` skips tests whose results can't have changed. In Blood's own 3.6 million lines, checking a one-line change to a compiler function took about 0.2 seconds.

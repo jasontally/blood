@@ -25,9 +25,10 @@ pub enum LinkOs {
     VisionOs
     WatchOs
     Android
+    BareMetal
 }
 
-priv const LINK_OS_WORDS: [(LinkOs, str); 10] = [
+priv const LINK_OS_WORDS: [(LinkOs, str); 11] = [
     (.Linux, "linux"),
     (.MacOs, "macos"),
     (.Windows, "windows"),
@@ -38,6 +39,7 @@ priv const LINK_OS_WORDS: [(LinkOs, str); 10] = [
     (.VisionOs, "visionos"),
     (.WatchOs, "watchos"),
     (.Android, "android"),
+    (.BareMetal, "baremetal"),
 ]
 
 /// Parse one exact lowercase `Link.target` OS word.
@@ -69,6 +71,7 @@ pub fn LinkOs.for_target(t: Target) -> LinkOs {
         .VisionOs | .VisionOsSimulator => .VisionOs
         .WatchOs | .WatchOsSimulator => .WatchOs
         .Android => .Android
+        .None => .BareMetal
     }
 }
 

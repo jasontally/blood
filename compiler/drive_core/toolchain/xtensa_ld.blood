@@ -1,0 +1,32 @@
+/// Bare-metal Xtensa ESP32-S3 ELF linker support (default script and linker-script flag detection).
+///
+/// The default script targets the ESP32-S3 instruction/data RAM window used by the ESP-IDF
+/// memory map (`0x40378000 .. 0x403E0000`, with 0x40370000..0x40378000 reserved for the 32 KiB
+/// ICache data array) and exposes the startup symbol contract consumed by
+/// `compiler/llvm/runtime/xtensa.blood`. Board flash/RAM layouts override it with
+/// `blood build --target esp32s3 --linker-script PATH`.
+namespace blood.drive_core;
+
+/// Default bare-metal ESP32-S3 linker script. All code and data live in the internal SRAM window;
+/// the stack starts at the top of that window and grows down. The freestanding allocator uses a
+/// fixed 64 KiB `.bss` heap (`@__blood_heap`), so `__blood_heap_start`/`__blood_heap_end` are
+/// informational only.
+pub const XTENSA_ESP32S3_DEFAULT_LINKER_SCRIPT: str = "/* Default bare-metal Xtensa ESP32-S3 linker script.\n   ESP32-S3 has separate instruction/data buses:\n     0x40370000..0x40378000  ICache data array (32 KiB, reserved by the runtime)\n     0x40378000..0x403E0000  D/IRAM (instruction bus) <-> 0x3FC88000..0x3FCF0000 (data bus)\n   Code/vectors/literals live in IRAM at or above 0x40378000; rodata/data/bss/stack live in the DRAM data alias and are\n   placed after the physical D/IRAM occupied by code. Override for board layouts with --linker-script. */\nOUTPUT_ARCH(xtensa)\nENTRY(_start)\n\nMEMORY {\n  IRAM (rx) : ORIGIN = 0x40378000, LENGTH = 0x68000\n  DRAM (rw) : ORIGIN = 0x3FC88000, LENGTH = 0x68000\n}\n\nSECTIONS {\n  .iram1.vectors : ALIGN(1024) {\n    KEEP(*(.iram1.vectors))\n  } > IRAM\n\n  .text : ALIGN(4) {\n    *(.literal.init)\n    KEEP(*(.text.init))\n    *(.literal .literal.*)\n    *(.iram1 .iram1.*)\n    *(.iram1.text .iram1.text.*)\n    *(.text .text.*)\n  } > IRAM\n  _iram_end = .;\n\n  .dram0.dummy (NOLOAD) : {\n    . = ORIGIN(DRAM) + ((_iram_end > ORIGIN(IRAM)) ? (_iram_end - ORIGIN(IRAM)) : 0);\n  } > DRAM\n\n  .rodata : ALIGN(4) {\n    *(.srodata .srodata.*)\n    *(.rodata .rodata.*)\n  } > DRAM\n\n  .tdata : ALIGN(8) {\n    __tdata_start = .;\n    *(.tdata .tdata.*)\n    __tdata_end = .;\n  } > DRAM\n  __tdata_load = LOADADDR(.tdata);\n\n  .tbss (NOLOAD) : ALIGN(8) {\n    __tbss_start = .;\n    *(.tbss .tbss.*)\n    *(.tcommon)\n    __tbss_end = .;\n  } > DRAM\n\n  .data : ALIGN(8) {\n    __data_start = .;\n    *(.data .data.*)\n    *(.dram1 .dram1.*)\n    . = ALIGN(4);\n    *(.sdata .sdata.*)\n    . = ALIGN(8);\n    __data_end = .;\n  } > DRAM\n  __data_load = LOADADDR(.data);\n\n  .bss (NOLOAD) : ALIGN(8) {\n    __bss_start = .;\n    *(.sbss .sbss.*)\n    *(.bss .bss.*)\n    *(COMMON)\n    . = ALIGN(16);\n    __bss_end = .;\n  } > DRAM\n\n  . = ALIGN(16);\n  PROVIDE(__stack_size = 32K);\n  __stack_top = ORIGIN(DRAM) + LENGTH(DRAM);\n  __blood_heap_start = .;\n  __blood_heap_end = __stack_top - __stack_size;\n  ASSERT(__bss_end <= __stack_top - __stack_size, \"stack overlaps .bss\")\n\n  /DISCARD/ : {\n    *(.eh_frame .eh_frame.*)\n    *(.note.GNU-stack)\n  }\n}\n"
+
+/// Whether `ld_flags` already supplies a linker script via `-T`, `--script`, or `-Wl,-T...`.
+pub fn bare_metal_ld_flags_have_script(ld_flags: Vec<str>) -> bool {
+    for f in ld_flags {
+        if f == "-T" || f == "--script" || f.starts_with("-T") || f.starts_with("--script=") {
+            return true
+        }
+        if f.starts_with("-Wl,") {
+            let tail = f[4u64..f.len()].clone()
+            for part in tail.split(",") {
+                if part == "-T" || part == "--script" || part.starts_with("-T") || part.starts_with("--script=") {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}

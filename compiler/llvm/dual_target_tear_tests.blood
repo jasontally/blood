@@ -613,24 +613,27 @@ priv fn dt_verify_c_abi_ext_target(cc: str, dir: str, m: BirModule, f_exp: BirFu
     assert c_incoming_bool_ext_for(t) == (if in_bool { "zeroext" } else { "" })
 
     // 1. Differential check against real clang -ffreestanding -S -emit-llvm for this triple.
-    let cmd = std.sys.command(cc)
-    for a in ["--target=$triple", "-ffreestanding", "-O2", "-S", "-emit-llvm", "$dir/probe.c", "-o", "-"] { std.sys.arg(mut cmd, a) }
-    let cout = provide { std.sys.SystemProcess } { std.sys.Process.run_status(cmd)? }
-    assert cout.status is std.sys.Exit.Code { code: 0 }
-    let cll = cout.stdout
-    let ci8_par: str = if has_narrow { "i8 noundef signext" } else { "i8 noundef %" }
-    let cu8_par: str = if has_narrow { "i8 noundef zeroext" } else { "i8 noundef %" }
-    let ci16_par: str = if has_narrow { "i16 noundef signext" } else { "i16 noundef %" }
-    let cu16_par: str = if has_narrow { "i16 noundef zeroext" } else { "i16 noundef %" }
-    let cb_par: str = if has_bool { "i1 noundef zeroext" } else { "i1 noundef %" }
-    assert cll.contains("$i8_ret @p_i8($ci8_par")
-    assert cll.contains("$u8_ret @p_u8($cu8_par")
-    assert cll.contains("$i16_ret @p_i16($ci16_par")
-    assert cll.contains("$u16_ret @p_u16($cu16_par")
-    assert cll.contains("$b_ret @p_b($cb_par")
-    if !has_narrow {
-        assert !cll.contains("signext")
-        if !has_bool { assert !cll.contains("zeroext") }
+    // The host clang has no Xtensa backend; its target facts are pinned in target_profile_tests.
+    if !(t is LlvmTarget.Esp32s3) {
+        let cmd = std.sys.command(cc)
+        for a in ["--target=$triple", "-ffreestanding", "-O2", "-S", "-emit-llvm", "$dir/probe.c", "-o", "-"] { std.sys.arg(mut cmd, a) }
+        let cout = provide { std.sys.SystemProcess } { std.sys.Process.run_status(cmd)? }
+        assert cout.status is std.sys.Exit.Code { code: 0 }
+        let cll = cout.stdout
+        let ci8_par: str = if has_narrow { "i8 noundef signext" } else { "i8 noundef %" }
+        let cu8_par: str = if has_narrow { "i8 noundef zeroext" } else { "i8 noundef %" }
+        let ci16_par: str = if has_narrow { "i16 noundef signext" } else { "i16 noundef %" }
+        let cu16_par: str = if has_narrow { "i16 noundef zeroext" } else { "i16 noundef %" }
+        let cb_par: str = if has_bool { "i1 noundef zeroext" } else { "i1 noundef %" }
+        assert cll.contains("$i8_ret @p_i8($ci8_par")
+        assert cll.contains("$u8_ret @p_u8($cu8_par")
+        assert cll.contains("$i16_ret @p_i16($ci16_par")
+        assert cll.contains("$u16_ret @p_u16($cu16_par")
+        assert cll.contains("$b_ret @p_b($cb_par")
+        if !has_narrow {
+            assert !cll.contains("signext")
+            if !has_bool { assert !cll.contains("zeroext") }
+        }
     }
 
     // 2. @export / @c_fn wrapper emission
@@ -692,7 +695,9 @@ priv fn dt_verify_c_abi_ext_target(cc: str, dir: str, m: BirModule, f_exp: BirFu
     full_ir.push(tramp)
     full_ir.push(blk)
     full_ir.push(UNIT_ATTRS)
-    dt_judge(cc, triple, "c_ext_${p.spelling()}", "-O2", full_ir)?
+    if !(t is LlvmTarget.Esp32s3) {
+        dt_judge(cc, triple, "c_ext_${p.spelling()}", "-O2", full_ir)?
+    }
 }
 
 test "all 10 TARGET_PROFILES match clang C ABI narrow integer, enum tag, and bool extensions across exports, extern calls, callbacks, and ObjC blocks" {

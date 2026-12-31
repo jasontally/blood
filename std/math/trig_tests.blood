@@ -1,0 +1,38 @@
+/// Direct checks for the bare-metal f32 trig path (`*_fast32`) against the f64-backed path.
+namespace std;
+
+priv fn trig_ulp32(a: f32, b: f32) -> u32 {
+    let ba: u32 = a.to_bits()
+    let bb: u32 = b.to_bits()
+    if ba >= bb { ba - bb } else { bb - ba }
+}
+
+test "f32 fast trig path matches the widened path and special cases" {
+    let samples: [f32; 12] = [0.0f32, -0.0f32, 1.0f32, -1.0f32, 0.000_244_140_625f32,
+        0.785_398_163f32, 1.570_796_37f32, 3.141_592_7f32, 100.0f32, 10_000.0f32,
+        -1.0e10f32, 1.0e30f32]
+    for x0 in samples {
+        let x = std.f32.black_box(x0)
+        if x.is_nan() || x.is_infinite() { continue }
+        if x == 0.0f32 {
+            assert sin_fast32(x).to_bits() == x.to_bits()
+            assert cos_fast32(x) == 1.0f32
+            continue
+        }
+        let (fs, fc) = sin_cos_fast32(x)
+        let ws = std.f32.sin(x)
+        let wc = std.f32.cos(x)
+        // The fast path promises ~1.5 ulp; allow 4 ulp against the widened path.
+        assert trig_ulp32(fs, ws) <= 4u32
+        assert trig_ulp32(fc, wc) <= 4u32
+        assert sin_fast32(x).to_bits() == fs.to_bits()
+        assert cos_fast32(x).to_bits() == fc.to_bits()
+    }
+    let nan = std.f32.from_bits(0x7fc0_0000u32)
+    assert sin_fast32(nan).is_nan() && cos_fast32(nan).is_nan()
+    let inf = std.f32.from_bits(std.f32.INF)
+    assert sin_fast32(inf).is_nan() && cos_fast32(inf).is_nan()
+    let (ss, sc) = sin_cos_fast32(1.25f32)
+    assert trig_ulp32(ss, std.f32.sin(1.25f32)) <= 4u32
+    assert trig_ulp32(sc, std.f32.cos(1.25f32)) <= 4u32
+}

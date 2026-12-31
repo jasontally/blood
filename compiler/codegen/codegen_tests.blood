@@ -389,10 +389,12 @@ test "each target projects its C ABI, pointer width and name" {
     assert c_abi(LlvmTarget.Aarch64Windows) is CAbi.Aapcs64
     assert c_abi(LlvmTarget.Wasm32Unknown) is CAbi.Wasm32
     assert c_abi(LlvmTarget.Wasm32Wasi) is CAbi.Wasm32
+    assert c_abi(LlvmTarget.Esp32s3) is CAbi.Xtensa
     assert c_abi(LlvmTarget.Aarch64Ios) is CAbi.Aapcs64
     assert c_abi(LlvmTarget.Aarch64IosSimulator) is CAbi.Aapcs64
     assert c_abi_ptr(CAbi.Aapcs64) is PtrWidth.B64 && c_abi_ptr(CAbi.SysV64) is PtrWidth.B64
     assert c_abi_ptr(CAbi.Win64) is PtrWidth.B64 && c_abi_ptr(CAbi.Wasm32) is PtrWidth.B32
+    assert c_abi_ptr(CAbi.Xtensa) is PtrWidth.B32 && c_abi_name(CAbi.Xtensa) == "Xtensa"
     assert c_abi_name(CAbi.Aapcs64) == "Aapcs64" && c_abi_name(CAbi.SysV64) == "SysV64"
     assert c_abi_name(CAbi.Win64) == "Win64" && c_abi_name(CAbi.Wasm32) == "Wasm32"
 }

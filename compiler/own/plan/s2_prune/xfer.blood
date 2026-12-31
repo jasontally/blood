@@ -421,7 +421,7 @@ priv fn intrinsic_xfer(id: blood.intrinsics.IntrinsicId) -> IntrinsicXfer {
     match id {
         .Lend => IntrinsicXfer.Lend
         .BufSlice | .BufSliceMut => IntrinsicXfer.BufSlice
-        .RtSliceFromParts | .SliceSplitAtMut => IntrinsicXfer.CopyArg0
+        .RtSliceFromParts | .RtSliceMutFromParts | .SliceSplitAtMut => IntrinsicXfer.CopyArg0
         .RtBindBorrow => IntrinsicXfer.BindBorrow
         .BufStrView => IntrinsicXfer.CopyArg0IfBorrowDst
         .SliceSub | .BlackBox | .SimdFromArray | .SimdToArray => IntrinsicXfer.CopyTempArg0
@@ -461,7 +461,10 @@ priv fn intrinsic_xfer(id: blood.intrinsics.IntrinsicId) -> IntrinsicXfer {
         | .RtFreeGuarded | .RtAtomicAddI64 | .RtAtomicLoadU64 | .RtAtomicStoreU64
         | .RtLoadU64 | .RtLoadU8 | .RtStoreU64 | .RtStoreU8 | .RtMemcmp | .RtMemcpy | .RtMemmove | .RtStateGet | .RtStateSet | .RtStrFromParts
         | .RtStrParts | .RtBufFromParts | .RtJobParts | .RtSlicePtr | .RtSliceMutAt | .RtTrap
-        | .ForkOpen | .ForkReadToken | .ForkPublish | .ForkDropBox => IntrinsicXfer.Clear
+        | .ForkOpen | .ForkReadToken | .ForkPublish | .ForkDropBox
+        | .TargetIrqSave | .TargetIrqRestore | .TargetCoreId | .TargetSpecialRead | .TargetSpecialWrite
+        | .TargetContextSwitch | .TargetContextPrepare | .TargetHalt | .TargetFnAddr
+        | .TargetPortRootAddr | .TargetTaskTrampolineAddr | .TargetRootSlice | .TargetSyscall | .TargetStartCore1 => IntrinsicXfer.Clear
     }
 }
 

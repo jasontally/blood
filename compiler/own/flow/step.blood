@@ -1321,7 +1321,7 @@ priv fn flow_step(g: blood.cfg.Cfg, d: BodyDomains, m: ModeResult, oracle: Calle
             // `dst`, links only the header via `flow_inherited_words`, and copies element loans
             // onto `[Element]` via `flow_lend_held`. Running `flow_call` first would leak buffer
             // element loans (such as `CopiedReadOnly`) into the slice header's parent edges.
-            if !(row is .SliceSplitAtMut | .BufSlice | .BufSliceMut) {
+            if !(row is .SliceSplitAtMut | .BufSlice | .BufSliceMut | .RtSliceMutFromParts) {
                 flow_call(g, d, m, loans, oracle, mut cur, id, dst, args)
             }
             flow_intrinsic(g, d, loans, oracle, mut cur, id, dst, row, args)

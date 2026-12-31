@@ -2214,3 +2214,13 @@ test "unknown and misplaced function attributes report clear diagnostics" {
         assert ok
     }
 }
+
+
+test "items more accepts @section on a top-level function and refuses invalid names and intrinsic targets" {
+    let ok = spec_resolve("namespace t; @section(\".iram1.text\") fn handler(x: u32) -> u32 { x }", spec_names([]))?
+    assert match ok.def.kind { blood.DefKind.Fn { func } => match func.section { Option.Some { value } => value == ".iram1.text", Option.None => false }, _ => false }
+    for src in ["namespace t; @section(\"\") fn f() -> () { () }", "namespace t; @section(\"bad name\") fn f() -> () { () }", "namespace t; @section(\"a\") @section(\"b\") fn f() -> () { () }", "namespace std; @section(\".text\") @intrinsic(\"cast\") fn f(x: u8) -> i32 = @intrinsic(\"cast\")"] {
+        let bad = try { let _ = spec_resolve(src, spec_names([]))?; false } catch { _ => true }
+        assert bad
+    }
+}

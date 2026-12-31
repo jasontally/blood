@@ -299,17 +299,38 @@ pub fn cc_program() -> str needs { std.os.Libc } {
     if std.os.target() is .Linux { linux_clang(path, physical_host_target(), .Executable, .None) ?? "clang" } else { "clang" }
 }
 
+/// Locate the Espressif `esp-clang` driver installed by ESP-IDF (`~/.espressif/tools/esp-clang/*/esp-clang/bin/clang`),
+/// which is the LLVM backend with the registered Xtensa target. Returns `None` when absent.
+pub fn xtensa_esp_clang_program() -> Option<str> needs { std.os.Libc } {
+    let home = env_text("HOME")
+    if home == "" { return Option.None }
+    let root = "$home/.espressif/tools/esp-clang"
+    let entries: Vec<std.sys.DirEntry> = match (try std.os.list_dir(root)) {
+        .Ok(es) => es
+        .Err(_) => return Option.None
+    }
+    for e in entries {
+        let cand = "$root/${e.name}/esp-clang/bin/clang"
+        if host_tool_is_executable(cand, .Posix) { return Option.Some(cand) }
+    }
+    Option.None
+}
+
 /// The C compiler's name for `target`: `BLOOD_CC` when set; on Android targets, prefers an
-/// installed Android NDK `clang` ([[android_ndk_clang]]); on POSIX WebAssembly targets, first
-/// pairs with the LLVM major of [[link_wasm_ld_program]] (checking `PATH` before system and
-/// keg-only paths, skipping GPU SDK directories on Linux), then falls back to LLVM 23 and
-/// Homebrew LLVM kegs (`clang-23`, `/usr/lib/llvm-23/bin/clang`,
+/// installed Android NDK `clang` ([[android_ndk_clang]]); on Xtensa/ESP32-S3 targets,
+/// prefers an installed Espressif `esp-clang` ([[xtensa_esp_clang_program]]); on POSIX
+/// WebAssembly targets, first pairs with the LLVM major of [[link_wasm_ld_program]] (checking
+/// `PATH` before system and keg-only paths, skipping GPU SDK directories on Linux), then falls
+/// back to LLVM 23 and Homebrew LLVM kegs (`clang-23`, `/usr/lib/llvm-23/bin/clang`,
 /// `/opt/homebrew/opt/llvm{@23,}/bin/clang`, `/usr/local/opt/llvm{@23,}/bin/clang`); on Windows
 /// WebAssembly targets, delegates to [[cc_wasm_windows_for]]; otherwise `cc_program()`.
 pub fn cc_program_for(target: Target) -> str needs { std.os.Libc } {
     if cc_override_program() is .Some(value) { return value }
     if target.is_android() {
         if android_ndk_clang() is Option.Some(p) { return p }
+    }
+    if target.is_xtensa() {
+        if xtensa_esp_clang_program() is Option.Some(p) { return p }
     }
     if target.obj_format() is compiler.ObjFormat.Wasm {
         if std.os.target() is .Windows {
@@ -572,8 +593,8 @@ priv fn cc_is_bare_default(cc_path: str) -> bool {
 
 /// Resolve `cc_path` for `target`: honors `BLOOD_CC` and explicit paths (resolving bare
 /// `BLOOD_CC` names on Windows via `PATH` then [[windows_llvm_dirs]]), and upgrades bare default
-/// `clang` / `clang.exe` / `/usr/bin/clang` to `cc_program_for(target)` on WebAssembly and Android
-/// targets.
+/// `clang` / `clang.exe` / `/usr/bin/clang` to `cc_program_for(target)` on WebAssembly, Android
+/// and Xtensa targets.
 pub fn cc_resolve_for_target(cc_path: str, target: Target) -> str needs { std.os.Libc } {
     let ov = env_text("BLOOD_CC")
     if ov != "" {
@@ -581,7 +602,7 @@ pub fn cc_resolve_for_target(cc_path: str, target: Target) -> str needs { std.os
         return cc_path.clone()
     }
     let is_wasm = target.obj_format() is compiler.ObjFormat.Wasm
-    if !is_wasm && !target.is_android() { return cc_path.clone() }
+    if !is_wasm && !target.is_android() && !target.is_xtensa() { return cc_path.clone() }
     if cc_is_bare_default(cc_path) { return cc_program_for(target) }
     cc_path.clone()
 }
@@ -986,7 +1007,7 @@ priv fn low_line_elf_output_contradicts(after: str, arch: compiler.TargetArch) -
             || after.contains("armelf")
             || after.contains("arm output")
             || (after.contains("i386") && !after.contains("x86-64"))
-        .Wasm32 => false
+        .Wasm32 | .Xtensa => false
     }
 }
 

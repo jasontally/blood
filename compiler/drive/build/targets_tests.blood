@@ -1146,6 +1146,19 @@ test "K2 build targets admit wasm, Apple app, library, header, IR and state flag
         assert qv2_link_refusal(.StaticLib, native, .None, "foo") is .None
     }
     assert qv2_link_refusal(.StaticLib, "macos-x64", Option.None) is Option.Some(_)
+    // esp32s3 is a bare-metal target: exe and staticlib are supported, libraries other than
+    // static archives are refused, and --linker-script is executable-only.
+    assert qv2_link_refusal(.Executable, "esp32s3", Option.None) is Option.None
+    assert qv2_link_refusal(.Executable, "xtensa-esp32s3-unknown", Option.None, "", Option.Some("/tmp/board.ld")) is Option.None
+    assert qv2_link_refusal(.StaticLib, "esp32s3", Option.None) is Option.None
+    let esp_cdylib = qv2_link_refusal(.CDylib, "xtensa-esp32s3-unknown", Option.None)
+    assert esp_cdylib is Option.Some(why) && why == "bare-metal target 'xtensa-esp32s3-unknown' supports --emit exe, --emit staticlib, and --emit ir only"
+    assert qv2_link_refusal(.Dylib, "esp32s3", Option.None) is Option.Some(_)
+    assert qv2_link_refusal(.HostExport, "esp32s3", Option.None) is Option.Some(_)
+    let esp_ld_static = qv2_link_refusal(.StaticLib, "esp32s3", Option.None, "", Option.Some("/tmp/board.ld"))
+    assert esp_ld_static is Option.Some(why) && why == "--linker-script applies to executable links only"
+    let host_ld = qv2_link_refusal(.Executable, "linux-x64", Option.None, "", Option.Some("/tmp/board.ld"))
+    assert host_ld is Option.Some(why) && why.contains("--linker-script is supported on bare-metal ELF targets only")
     assert qv2_link_refusal(.CDylib, "x86_64-unknown-linux-gnu", Option.Some("app.h")) is Option.None
     assert qv2_link_refusal(.CDylib, "android-arm64", Option.None) is Option.None
     assert qv2_link_refusal(.StaticLib, "android-arm64", Option.None) is Option.None

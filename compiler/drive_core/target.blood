@@ -54,11 +54,13 @@ pub const WASM32_UNKNOWN: Target = Target { spec: compiler.TargetSpec.wasm32(.Fr
 pub const WASM32_WASI: Target = Target { spec: compiler.TargetSpec.wasm32(.WasiP1) }
 /// ARM64 Android, API 28+ (Bionic libc).
 pub const ANDROID_ARM64: Target = Target { spec: .Android }
+/// Bare-metal 32-bit Xtensa ESP32-S3 (single-threaded, ELF object, 32 KiB static heap).
+pub const ESP32S3: Target = Target { spec: .Esp32s3 }
 
 /// Why `Target.parse` rejected its text: it names no target Blood builds for.
 @derive(std.Eq, std.Show)
 pub enum TargetInvalid {
-    /// `text` is neither one of the eighteen short names nor a triple of a supported target.
+    /// `text` is neither one of the nineteen short names nor a triple of a supported target.
     Unrecognized { text: str },
 }
 
@@ -124,6 +126,7 @@ pub fn Target.is_windows(t: Target) -> bool {
 }
 
 /// Whether `t` emits COFF objects and PE images, whatever OS loads them.
+@budget(max_heap_allocs: 0)
 pub fn Target.is_coff(t: Target) -> bool {
     t.profile().is_coff()
 }
@@ -158,7 +161,25 @@ pub fn Target.is_android(t: Target) -> bool {
     t.os() is compiler.TargetOsKind.Android
 }
 
-/// The target `text` names: one of the eighteen short names (`macos-arm64`, `wasm32-wasi`,
+/// Whether `t` runs on bare metal with no host OS (`TargetOsKind.None`, e.g. Xtensa ESP32-S3).
+@budget(max_heap_allocs: 0)
+pub fn Target.is_bare_metal(t: Target) -> bool {
+    t.profile().is_bare_metal()
+}
+
+/// Whether `t` is freestanding (no host OS libc: freestanding Wasm or bare-metal ELF).
+@budget(max_heap_allocs: 0)
+pub fn Target.is_freestanding(t: Target) -> bool {
+    t.profile().is_freestanding()
+}
+
+/// Whether `t` targets Xtensa (ESP32-S3).
+@budget(max_heap_allocs: 0)
+pub fn Target.is_xtensa(t: Target) -> bool {
+    t.profile().arch is compiler.TargetArch.Xtensa
+}
+
+/// The target `text` names: one of the nineteen short names (`macos-arm64`, `wasm32-wasi`,
 /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
 /// one of the three bare WebAssembly spellings (`wasm32`, `wasi`, `wasip1`), or an LLVM triple
 /// (`aarch64-apple-darwin`, `arm64-apple-tvos17.4`, `arm64-apple-ios17.4-macabi`,
@@ -184,9 +205,22 @@ pub fn Target.parse_or_host(text: str) -> Target fails { TargetInvalid } {
     Target.parse(name)?
 }
 
-/// The canonical LLVM triple of `t` (`aarch64-apple-darwin`, `x86_64-unknown-linux-musl`, `wasm32-wasip1`).
+/// The canonical target triple of `t` (`aarch64-apple-darwin`, `x86_64-unknown-linux-musl`, `wasm32-wasip1`).
 pub fn Target.triple(t: Target) -> str {
     t.spec.triple()
+}
+
+/// The LLVM/Clang backend triple of `t` (for ESP32-S3, `xtensa-esp-unknown-elf`).
+pub fn Target.llvm_triple(t: Target) -> str {
+    t.profile().llvm_triple()
+}
+
+/// Refusal message when `blood run` targets a machine `host` cannot execute directly, or `None`.
+pub fn run_target_refusal(target: Target) -> Option<str> {
+    if target.is_xtensa() {
+        return .Some("target '${target.triple()}' is a bare-metal Xtensa target and cannot run directly on this host; build with `blood build --target ${target.profile().spelling()}` and flash it with the ESP-IDF toolchain or run it in an Xtensa simulator")
+    }
+    .None
 }
 
 /// The short target names accepted by `--target`, read directly from `compiler.TARGET_PROFILES`

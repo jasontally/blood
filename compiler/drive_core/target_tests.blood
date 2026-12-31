@@ -1,5 +1,5 @@
 /// Tests for `target.blood`: projection parity with `compiler/codegen/target_profile.blood` across
-/// all eighteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
+/// all nineteen `TARGET_PROFILES` rows and both Linux musl environments, short-name/triple/Pack
 /// round-trips, negative parsing refusals, and platform-specific manifest native inputs.
 namespace blood.drive_core;
 
@@ -74,6 +74,7 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
             triple: "arm64-apple-watchos10.4-simulator",
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
+        TargetSpecCase { target: ESP32S3, llvm_target: compiler.LlvmTarget.Esp32s3, arch: compiler.TargetArch.Xtensa, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "esp32s3", triple: "xtensa-esp32s3-unknown" },
     ]
 }
 
@@ -469,7 +470,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-one canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -481,7 +482,7 @@ test "all twenty canonical targets differ in equality, ordering, hash, Show, tri
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 20
+    assert all.len() == 21
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti
@@ -658,4 +659,18 @@ test "supported_target_names and unrecognized_target_message match TARGET_PROFIL
         assert Target.parse(sp)?.triple() == p.triple()
     }
     assert msg.contains("x86_64-unknown-linux-musl")
+}
+
+test "esp32s3 is a bare-metal Target with Xtensa LLVM triple and run refusal" {
+    let pt = Target.parse("esp32s3")?
+    assert pt == ESP32S3
+    assert pt.profile().spelling() == "esp32s3"
+    assert pt.triple() == "xtensa-esp32s3-unknown"
+    assert pt.profile().exe_ext() == ".elf"
+    assert pt != LINUX_X64
+    assert ESP32S3.is_bare_metal() && ESP32S3.is_freestanding() && ESP32S3.is_xtensa()
+    assert ESP32S3.llvm_triple() == "xtensa-esp-unknown-elf"
+    let refusal = run_target_refusal(ESP32S3)
+    assert refusal is Option.Some(why) && why.contains("bare-metal Xtensa target") && why.contains("--target esp32s3")
+    assert run_target_refusal(LINUX_X64) is Option.None
 }

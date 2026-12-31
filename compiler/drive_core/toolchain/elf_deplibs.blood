@@ -183,6 +183,14 @@ priv fn ar_push_deplibs_checked(
 priv fn elf64_push_deplibs_obj_checked(
     bytes: [u8], mut out: Vec<str>, mut seen: Set<str>,
 ) -> Result<(), str> {
+    // ELF32 objects (e.g. Xtensa ESP32-S3) cannot carry the ELF64 `.deplibs` section this scanner
+    // understands; skip them instead of misreporting a valid ELF header as malformed.
+    if has_elf_magic(bytes) && bytes.len >= 5 && bytes[4] == 1u8 {
+        if bytes.len < 52 || bytes[5] != 1u8 || bytes[6] != 1u8 {
+            return .Err("malformed or unsupported ELF header")
+        }
+        return .Ok(())
+    }
     let .Some(file) = binfmt.parse_elf64(bytes) else {
         if has_elf_magic(bytes) { return .Err("malformed or unsupported ELF header") }
         return .Ok(())
@@ -434,6 +442,14 @@ priv fn elf64_push_deplibs_fd_obj(
     if !elf_deplibs_read_exact(fd, base, probe_len, mut scratch) { return .Io }
     let hv = scratch.view_of()
     if !has_elf_magic(hv) { return .Ok }
+    // ELF32 objects (e.g. Xtensa ESP32-S3) cannot carry the ELF64 `.deplibs` section this scanner
+    // understands; skip them instead of rejecting a valid 32-bit ELF image.
+    if hv.len >= 5 && hv[4] == 1u8 {
+        if len < 52u64 || hv.len < 7u64 || hv[5] != 1u8 || hv[6] != 1u8 {
+            return elf_fd_bad_hdr()
+        }
+        return .Ok
+    }
     if len < 64u64 || hv[4] != binfmt.ELF_CLASS64 || hv[5] != binfmt.ELF_DATA_2LSB || hv[6] != binfmt.ELF_VERSION_CURRENT {
         return elf_fd_bad_hdr()
     }

@@ -17,6 +17,17 @@ pub enum DefRef { External { slot: u16 }, SelfRef, Member { index: u32 }, Open }
 pub struct GroupMember { group_hash: Hash, index: u32, count: u32 }
 
 /// Top-level definition structs below are written by hand rather than generated from schema rows.
+/// Whether `name` is a valid explicit section name for `@section("...")`.
+pub fn section_name_ok(name: str) -> bool {
+    if name.len == 0 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
 pub struct DefAttr { owner: std.meta.Def, args: Vec<std.meta.AttrArg> }
 pub struct TypeBound { target: std.meta.Def, args: Vec<std.meta.Ty> }
 /// `linear` is `<linear T>`: the parameter may stand for a linear type, so the body cannot discard a `T`.
@@ -81,6 +92,8 @@ pub struct DefFn {
     interpolator: bool = false
     /// `@target_feature(x86: "...")`: optional CPU feature bits (`compiler.TARGET_FEATURE_WORDS`, `0` when absent). Realm-gated to std/compiler; omitted from interface projection.
     target_features: u16 = 0u16
+    /// `@section("name")`: explicit code section for a top-level function (for example IRAM placement).
+    section: Option<str> = Option<str>.None
 }
 
 /// One `@target(os = ..)` word and the bit it sets in `DefOpSig.target_mask`, keyed by `std.os.Os`.

@@ -167,6 +167,10 @@ priv fn sg_sources(
                     sg_note_source(mut srcs, blood.OriginSource.ScopedService { slot })
                     if meta.kind is blood.LoanKind.Mut { is_mut = true }
                 }
+                LoanSource.ScopedCell { .. } => {
+                    sg_note_source(mut srcs, blood.OriginSource.Pinned)
+                    if meta.kind is blood.LoanKind.Mut { is_mut = true }
+                }
                 LoanSource.CopiedStrParam { param } => if param.to_u64() < kept.len() { kept[param.to_u64()] = true }
                 LoanSource.Static => if !srcs.contains(blood.OriginSource.CopiedReadOnly)
                     && sg_static_publishes_ro(g, env, domains, meta, into, mut unique_defs) {
@@ -309,6 +313,10 @@ priv fn sg_hands_out_mut(
     if handle is .Callable && !flow_path_folded(domains, at) { return true }
     let n = flow.loans.metas.len()
     let words = flow_path_words(domains, cur.origins, check_handle_slot_path(domains, at), false)
+    for li in own_bits(words, n) {
+        let meta = flow.loans.metas[li]
+        if meta.kind is blood.LoanKind.Mut && meta.source is LoanSource.ScopedCell { return true }
+    }
     let seen = Vec.filled(words.len(), 0u64)
     let work = own_bits(words, n)
     while work.try_pop() is .Some(li) {
@@ -484,7 +492,7 @@ priv fn sg_copy_formal(
         let op = defs[ti] ?? return .None
         path = match g.op_view(op) {
             blood.cfg.Op.Read { site, .. } => flow_path(g, d, g.use_site(site).place)
-            blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufSlice | blood.intrinsics.IntrinsicId.BufSliceMut, args } if endpoint is .Source && args.len() > 0 =>
+            blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufSlice | blood.intrinsics.IntrinsicId.BufSliceMut | blood.intrinsics.IntrinsicId.RtSliceMutFromParts, args } if endpoint is .Source && args.len() > 0 =>
                 flow_arg_path(g, d, args[0]) ?? return .None
             blood.cfg.Op.Call { callee: .Slot { .. }, args } if endpoint is .Source => {
                 let si = oracle_sig_idx(oracle, blood.Ordinal.index(op))
@@ -589,7 +597,7 @@ priv fn sg_forward_element_copies(
         if sig.escapes.len() == 0 {
             if !sig.changes.any({ paths => paths.len() > 0 }) { continue }
             // A mutable slice requires exclusive access but does not change the element cells.
-            if g.ops.rows[oi] is blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufSliceMut }
+            if g.ops.rows[oi] is blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufSliceMut | blood.intrinsics.IntrinsicId.RtSliceMutFromParts }
                 || (g.ops.rows[oi] is .Call { .. } && sg_direct_slice(sig) is .Some(_)) { continue }
             if g.ops.rows[oi] is blood.cfg.Op.Intrinsic { row: blood.intrinsics.IntrinsicId.BufCopyBytes | blood.intrinsics.IntrinsicId.BufGrowU8 | blood.intrinsics.IntrinsicId.BufTruncate } { continue }
             let target: Option<blood.ParamPath> = .None
@@ -710,9 +718,9 @@ priv fn sg_mark_direct_slice(
     for oi in 0..g.ops.rows.len() {
         let op: blood.cfg.OpId = blood.Ordinal.of(oi)
         match g.ops.rows[oi] {
-            blood.cfg.Op.Intrinsic { dst, row, args } if row is blood.intrinsics.IntrinsicId.BufSlice | blood.intrinsics.IntrinsicId.BufSliceMut => {
-                if slice is .Some(_) || args.len() == 0 || !(g.type_node(sg_arg_ty(g, args[0])) is .Some(blood.TyNode.Buf { .. })) { return }
-                slice = .Some((op, dst, args[0], if row is blood.intrinsics.IntrinsicId.BufSliceMut { blood.LoanKind.Mut } else { blood.LoanKind.View }))
+            blood.cfg.Op.Intrinsic { dst, row, args } if row is blood.intrinsics.IntrinsicId.BufSlice | blood.intrinsics.IntrinsicId.BufSliceMut | blood.intrinsics.IntrinsicId.RtSliceMutFromParts => {
+                if slice is .Some(_) || args.len() == 0 || !(row is blood.intrinsics.IntrinsicId.RtSliceMutFromParts) && !(g.type_node(sg_arg_ty(g, args[0])) is .Some(blood.TyNode.Buf { .. })) { return }
+                slice = .Some((op, dst, args[0], if row is blood.intrinsics.IntrinsicId.BufSliceMut || row is blood.intrinsics.IntrinsicId.RtSliceMutFromParts { blood.LoanKind.Mut } else { blood.LoanKind.View }))
             }
             _ => match sg_copy_op(g, oracle, oi) {
                 .Local | .TempScalar => ()

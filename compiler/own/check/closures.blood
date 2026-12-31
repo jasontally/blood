@@ -158,7 +158,7 @@ priv fn check_formal_shift(cap_n: u64, row: blood.EscapeRow, s: blood.OriginSour
     match s {
         .Storage { input, steps } | .Held { input, steps } | .CallableEnv { input, steps } =>
             input == row.into_param && !sg_steps_eq(steps, row.into_steps)
-        .TypeSlot | .ScopedService | .CopiedReadOnly => false
+        .TypeSlot | .ScopedService | .CopiedReadOnly | .Pinned => false
     }
 }
 

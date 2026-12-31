@@ -52,6 +52,35 @@ test "libc answers a typed Ptr<T> and MutPtr<T>, the same address through two ca
     }
 }
 
+test "ForeignBuf lends typed slices over a C allocation and closes without freeing" {
+    if std.os.target_os() == 2u8 { return }
+    provide { HeapProbe } {
+        let out: Option<std.ffi.Ptr<u8>> = Option.None
+        if HeapProbe.alloc(mut out, std.ffi.CSize.from_u64(16u64), std.ffi.CSize.from_u64(32u64)) != 0 { assert false; return }
+        let Option.Some(at) = out else { assert false; return }
+        provide { std.Unsafe } {
+            let mut_at = std.ffi.MutPtr.from_raw<u32>(at.raw())
+            let words_buf = std.ffi.ForeignBuf.from_mut_ptr(mut_at, 8u64)
+            let words: [u32] = words_buf.slice_u32()
+            assert words.len() == 8u64
+            words[0] = 0x1122_3344u32
+            words[7] = 0xAABB_CCDDu32
+            assert words[0] == 0x1122_3344u32 && words[7] == 0xAABB_CCDDu32
+            std.ffi.ForeignBuf.close(move words_buf)
+            let int_at = std.ffi.MutPtr.from_raw<i32>(at.raw())
+            let int_buf = std.ffi.ForeignBuf.from_mut_ptr(int_at, 8u64)
+            let ints: [i32] = int_buf.slice_i32()
+            assert ints.len() == 8u64 && ints[0] == 0x1122_3344i32 && ints[7] == (0i32 - 0x5544_3323i32)
+            std.ffi.ForeignBuf.close(move int_buf)
+            let const_buf = std.ffi.ForeignBuf.from_const_ptr(std.ffi.Ptr.from_raw<u8>(at.raw()), 32u64)
+            let bytes: [u8] = const_buf.bytes()
+            assert bytes.len() == 32u64 && bytes[0] == 0x44u8 && bytes[1] == 0x33u8 && bytes[28] == 0xDDu8
+            std.ffi.ForeignBuf.close(move const_buf)
+        }
+        HeapProbe.release(at)
+    }
+}
+
 /// `read`, `write` and `add` walk C memory in `T`'s own stride once `std.Unsafe` is held: a
 /// `posix_memalign` block written as `u64`s reads back as `u64`s and, little-endian, as bytes.
 test "with std.Unsafe a MutPtr<u64> writes C memory in its own stride and a Ptr<u8> reads it back byte by byte" {

@@ -154,7 +154,7 @@ priv fn slot_scan_op(
     mut scores: Vec<u64>,
 ) -> bool {
     match op {
-        .UnwindBegin => return true
+        .UnwindBegin | .TargetOp => return true
         .LoadPlace { dst, place } => {
             if slot_whole_access_ok(f, has_own, place, dst) {
                 if track {

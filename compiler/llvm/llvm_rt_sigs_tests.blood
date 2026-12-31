@@ -1256,6 +1256,23 @@ test "rt_need_lo_sym guards out-of-range bits before u8 truncation" {
     for bit in [51u64, 255u64, 256u64, std.u64.MAX] { assert rt_need_lo_sym(bit) == "@__blood_trap_deadlock" }
 }
 
+test "Xtensa freestanding runtime attrs omit frame-pointer; native runtime keeps it" {
+    let esp = unit_rt_ir(RtInput { target: "xtensa-esp32s3-unknown", arena_capacity_bytes: 65536, unchecked_bounds: false })?
+    assert !esp.contains("\"frame-pointer\"")
+    assert !esp.contains("probe-stack")
+    let x64 = unit_rt_ir(RtInput { target: "x86_64-unknown-linux-gnu", arena_capacity_bytes: 65536, unchecked_bounds: false })?
+    assert x64.contains("\"frame-pointer\"=\"non-leaf\"")
+}
+
+test "Xtensa unit attrs omit frame-pointer and stack probes; native keeps them" {
+    let esp = unit_attrs_for(UnitUnwind.None, LlvmTarget.Esp32s3, TargetCpuAttrs {})
+    assert !esp.contains("frame-pointer")
+    assert !esp.contains("probe-stack")
+    let x64 = unit_attrs_for(UnitUnwind.None, LlvmTarget.X86_64Linux, TargetCpuAttrs {})
+    assert x64.contains("\"frame-pointer\"=\"non-leaf\"")
+    assert x64.contains("probe-stack")
+}
+
 test "RtLoBit declaration order, masks, and RT_SIGS need_bit indices stay aligned" {
     assert RT_LO_BITS.len == RT_LO_COUNT
     assert std.Flags.all<RtLoBit>().count() == RT_LO_COUNT
@@ -1299,8 +1316,8 @@ priv fn has_emit_row_text(rows: Vec<EmitRow>, key: str, want: str) -> bool {
     } else { false }
 }
 
-test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 18 targets" {
-    assert TARGET_PROFILES.len == 18u64
+test "base_unit_c_decls_for matches canonical C_RT_SIGS and DECL_* across all 19 targets" {
+    assert TARGET_PROFILES.len == 19u64
     let common_c: Vec<str> = ["printf", "fflush", "_exit", "malloc", "free", "memcmp", "strcmp", "strtoll", "strtoull", "strtod"]
     let posix_c: Vec<str> = ["dprintf", "dup2", "posix_memalign"]
     let rebuilt: Vec<EmitRow> = Vec.with_capacity(23u64)

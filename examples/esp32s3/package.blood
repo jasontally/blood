@@ -1,0 +1,5 @@
+Package {
+    name: "xt32demo"
+    entry: "xt32demo.main"
+    ffi: Ffi { symbols: ["xt32_*"] }
+}

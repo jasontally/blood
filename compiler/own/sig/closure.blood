@@ -166,7 +166,7 @@ priv fn note_kept_capture(mut keeps: Vec<bool>, s: blood.OriginSource) {
     match s {
         .Storage { input, .. } | .Held { input, .. } | .CallableEnv { input, .. } =>
             if input.to_u64() < keeps.len() { keeps[input.to_u64()] = true }
-        .TypeSlot | .ScopedService | .CopiedReadOnly => ()
+        .TypeSlot | .ScopedService | .CopiedReadOnly | .Pinned => ()
     }
 }
 

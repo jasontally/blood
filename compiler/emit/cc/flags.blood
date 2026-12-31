@@ -41,7 +41,7 @@ priv fn emit_cc_cpu_flag_for(target: str, cpu_override: str) -> Option<str> {
         if ov == "" { return spec.default_cpu_flag() }
         return match spec.arch() {
             .X86_64 => .Some("-march=$ov"),
-            .Aarch64 => .Some("-mcpu=$ov"),
+            .Aarch64 | .Xtensa => .Some("-mcpu=$ov"),
             .Wasm32 => .Some("-m$ov"),
         }
     }
@@ -192,7 +192,7 @@ priv fn emit_cc_cpu_flags(target: str, resolved: ResolvedCpu, mut out: Vec<str>)
                     out.push(if is_gen { "-march=x86-64" } else { "-march=$cpu" })
                 }
                 .Aarch64 => out.push(if is_none { "-mcpu=generic" } else { "-mcpu=$cpu" }),
-                .Wasm32 => return,
+                .Wasm32 | .Xtensa => return,
             }
             for feat: str in spec.features {
                 out.push("-Xclang")
@@ -238,6 +238,19 @@ priv fn emit_cc_flags_for_resolved(purpose: blood.drive_core.EmitPurpose, target
     if wasm {
         for wf in WASM_BASE_FEATURE_FLAGS {
             if !out.contains(wf) { out.push(wf.clone()) }
+        }
+    }
+    if cc_target_resolved(target) is Option.Some { value: pt } && pt.is_xtensa() {
+        out.push("-femulated-tls")
+        // Espressif esp-clang 21.1.3's Xtensa DAGCombiner rewrites a select of two FP
+        // constants into an indexed constant-pool load that Xtensa ISel cannot select
+        // (XtensaISD::PCREL_WRAPPER: Cannot select TargetConstantPool [2 x float]).
+        // Disable DAG combines for optimized Xtensa code until esp-clang carries the
+        // upstream fix (llvm/llvm-project#231056, reduceSelectOfFPConstantLoads).
+        // Removal trigger: an esp-clang release whose LLVM includes that fix.
+        if purpose is blood.drive_core.EmitPurpose.Release {
+            out.push("-mllvm")
+            out.push("-combiner-disabled")
         }
     }
     for f in EMIT_CC_BASE_FLAGS {

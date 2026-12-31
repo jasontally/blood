@@ -930,6 +930,20 @@ priv fn link_objects_staged(
         }
     }
     let linked_objs = plan.objects.clone()
+    let plan_linker_script: Option<str> = if target.is_bare_metal() && plan.kind is LinkKind.Executable {
+        match plan.linker_script {
+            Option.Some(sp) => Option.Some(sp.clone()),
+            Option.None => if bare_metal_ld_flags_have_script(inputs.ld_flags) {
+                Option.None
+            } else {
+                let default_path = "${scratch.rsp}.ld"
+                write_rsp_exclusive(default_path, XTENSA_ESP32S3_DEFAULT_LINKER_SCRIPT)?
+                Option.Some(default_path)
+            }
+        }
+    } else {
+        plan.linker_script.clone()
+    }
     if elf_rosetta_data_anchor_needed(target, plan.kind) {
         let anchor_path = "${scratch.tmp}.rosetta.o"
         let anchor_bytes = elf_rosetta_data_anchor_bytes()
@@ -939,12 +953,13 @@ priv fn link_objects_staged(
     let linked = LinkPlan {
         objects: linked_objs,
         knobs: LinkKnobs { lld_tlsdesc, ..plan.knobs.clone() },
+        linker_script: plan_linker_script.clone(),
         ..plan.clone()
     }
     let elf_has_linker_override = elf && ld_flags_have_linker_override(inputs.ld_flags)
     let elf_rt_or_vendor = elf && (driver_triple != target.triple()
         || link_needs_clang_rt(linked.kind, linked.purpose, linked.knobs))
-    let elf_can_direct = elf && is_clang && musl.len() == 0 && !target.is_android()
+    let elf_can_direct = elf && is_clang && musl.len() == 0 && !target.is_android() && !target.is_bare_metal()
         && !elf_has_linker_override && !elf_rt_or_vendor
         && direct_ld_enabled() && link_can_use_direct_ld(target, cc_prog, lld)
     let want_mold = elf_can_direct && elf_mold_eligible(
@@ -1027,7 +1042,7 @@ priv fn link_objects_staged(
             // Android NDK's, a vendor-triple link, or a `compiler-rt` link (skipping a wasted
             // `clang -###` and `elf-lld.v2-<canon>.cache` write before driver fallback).
             let can_direct_cmd = !wasm && is_clang && musl.len() == 0
-                && !target.is_android() && !elf_has_linker_override && !elf_rt_or_vendor
+                && !target.is_android() && !target.is_bare_metal() && !elf_has_linker_override && !elf_rt_or_vendor
             let direct: Option<(std.sys.Command, bool)> = if can_direct_cmd {
                 let paths = DirectLinkPaths { rsp: scratch.rsp.clone(), ver_path: scratch.ver.clone(), link_out: link_out.clone(), cc_prog: cc_prog.clone() }
                 direct_link_command(linked, eff_inputs, paths, lld, mold_spec)
@@ -1243,6 +1258,11 @@ priv fn link_resolve_elf_choice_with(
     let target = plan.target
     let canon = target.triple()
     let is_elf = target.is_elf()
+    // Bare-metal Xtensa uses the Espressif Clang driver's own default linker (its sibling
+    // ld.lld); probing the host lld can pick a build without Xtensa support.
+    if target.is_bare_metal() {
+        return ElfLinkChoice { target_triple: canon, lld: .Absent, lld_tlsdesc: false }
+    }
     let is_clang = link_cc_is_clang(cc_prog)
     let non_lld = ld_flags_linker_non_lld(ld_flags) is .Some(true)
     let lto_needs_lld = (plan.purpose is .Release) && !(plan.knobs.lto is .Off) && !non_lld

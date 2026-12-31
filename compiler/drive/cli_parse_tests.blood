@@ -1430,6 +1430,7 @@ priv fn sample_argv_for_flag(verb: str, flag: str) -> Vec<str> {
         if flag == "--emit-header" { return ["build", "app.main", "-o", "out", "--cdylib", "--emit-header", "a.h"] }
         if flag == "--rt-prefix" { return ["build", "app.main", "-o", "out", "--cdylib", "--rt-prefix", "app"] }
         if flag == "--state-type" { return ["build", "app.main", "-o", "out", "--state-type", "app.S"] }
+        if flag == "--linker-script" { return ["build", "app.main", "-o", "out", "--target", "esp32s3", "--linker-script", "board.ld"] }
         if flag == "--target" { return ["build", "app.main", "-o", "out", "--target", "x86_64-unknown-linux-gnu"] }
         if flag == "--wasm-stack-size" { return ["build", "app.main", "-o", "out.wasm", "--target", "wasm32-unknown-unknown", "--wasm-stack-size", "2097152"] }
         return ["build", "app.main", "-o", "out", flag.clone()]
@@ -3886,4 +3887,45 @@ test "cli_parse: build validates --wasm-stack-size syntax, bounds, target, and c
     let bh = verb_help("build")
     assert has_flag_token(bh, "--wasm-stack-size")
     assert bh.contains("1048576") && bh.contains("4294901760") && bh.contains("16 MiB") && bh.contains("fixed 1 MiB emitter limit")
+}
+
+test "cli_parse: --linker-script parses only for bare-metal executable targets and rejects bare-metal PGO/sanitizers/LTO" {
+    match pa(["build", "app.main", "--target", "esp32s3", "--linker-script", "board.ld", "-o", "app.elf"])?.cmd {
+        .Build { linker_script, kind, target, .. } => {
+            assert linker_script == Option.Some("board.ld") && kind is blood.drive_core.LinkKind.Executable && target == "esp32s3"
+        }
+        _ => assert false
+    }
+    assert try { let _ = pa(["build", "app.main", "--target", "esp32s3", "--linker-script", " "] )?; false } catch {
+        CliError.BadOperand { want, .. } => want.contains("non-empty path")
+        _ => false
+    }
+    assert try { let _ = pa(["build", "app.main", "--target", "esp32s3", "--staticlib", "--linker-script", "board.ld"])?; false } catch {
+        CliError.BadOperand { arg: "--linker-script", want, .. } => want.contains("executable links only")
+        _ => false
+    }
+    assert try { let _ = pa(["build", "app.main", "--target", "esp32s3", "--emit-ir", "--linker-script", "board.ld", "-o", "ir"])?; false } catch {
+        CliError.BadOperand { arg: "--linker-script", want, .. } => want.contains("links nothing")
+        _ => false
+    }
+    assert try { let _ = pa(["build", "app.main", "--linker-script", "board.ld"])?; false } catch {
+        CliError.BadOperand { arg: "--linker-script", want, .. } => want.contains("requires a bare-metal target")
+        _ => false
+    }
+    assert try { let _ = pa(["build", "app.main", "--target", "linux-x64", "--linker-script", "board.ld"])?; false } catch {
+        CliError.BadOperand { arg: "--linker-script", want, .. } => want.contains("bare-metal ELF targets only")
+        _ => false
+    }
+    assert try { let _ = pa(["build", "app.main", "--target", "esp32s3", "--pgo", "generate"])?; false } catch {
+        CliError.BadOperand { arg: "--pgo", want, .. } => want.contains("not supported on bare-metal target")
+        _ => false
+    }
+    assert try { let _ = pa(["build", "app.main", "--target", "esp32s3", "--asan"])?; false } catch {
+        CliError.BadOperand { arg: "--asan", want, .. } => want.contains("not supported on bare-metal target")
+        _ => false
+    }
+    assert try { let _ = pa(["build", "app.main", "--target", "esp32s3", "--lto", "thin"])?; false } catch {
+        CliError.BadOperand { arg: "--lto", want, .. } => want.contains("not supported on bare-metal target")
+        _ => false
+    }
 }

@@ -1,0 +1,29 @@
+/// Low-level hardware access: volatile memory-mapped register reads/writes and a memory barrier.
+///
+/// Uses the existing `volatile_load_at` / `volatile_store_at` intrinsics (LLVM `load volatile` /
+/// `store volatile`) and `std.sync.fence(.SeqCst)` (LLVM `fence seq_cst`), so the optimizer cannot
+/// elide or reorder device accesses. These are trusted low-level helpers, not a memory-safety
+/// boundary: callers must pass a valid device register address and width for their target, and
+/// untrusted addresses must be validated by a higher layer before reaching this module.
+namespace std;
+
+@inline
+priv fn mmio_load32_raw(addr: u64) -> u32 = @intrinsic("volatile_load_at");
+
+@inline
+priv fn mmio_store32_raw(addr: u64, value: u32) = @intrinsic("volatile_store_at");
+
+@inline
+priv fn mmio_barrier_raw() { std.sync.fence(std.sync.Ordering.SeqCst) }
+
+/// Reads one 32-bit memory-mapped register at `addr` with a volatile load.
+@inline
+pub fn std.hw.mmio_read32(addr: u64) -> u32 { mmio_load32_raw(addr) }
+
+/// Writes `value` to the 32-bit memory-mapped register at `addr` with a volatile store.
+@inline
+pub fn std.hw.mmio_write32(addr: u64, value: u32) { mmio_store32_raw(addr, value) }
+
+/// Full compiler and CPU memory barrier for ordering device register accesses.
+@inline
+pub fn std.hw.mmio_fence() { mmio_barrier_raw() }

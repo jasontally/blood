@@ -234,6 +234,18 @@ priv fn format_unit_attrs(u: UnitUnwind, suffix: str) -> str {
     "attributes #0 = { ${unit_unwind_words(u)} ${UNIT_ATTR_BODY}${suffix} }\n${UNIT_ATTR_TRAP}"
 }
 
+priv const UNIT_ATTR_BODY_NO_FP: str = "\"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\""
+
+/// Xtensa uses a7 as its frame pointer and as the last incoming argument register; omit
+/// `"frame-pointer"` there so six-argument functions keep their incoming a7 argument.
+priv fn format_unit_attrs_for(u: UnitUnwind, target: LlvmTarget, suffix: str) -> str {
+    if target is LlvmTarget.Esp32s3 {
+        "attributes #0 = { ${unit_unwind_words(u)} ${UNIT_ATTR_BODY_NO_FP}${suffix} }\n${UNIT_ATTR_TRAP}"
+    } else {
+        format_unit_attrs(u, suffix)
+    }
+}
+
 /// The attribute record every function carries. `uwtable` is emitted on Windows (required for
 /// Win64/ARM64 `.pdata`/`.xdata`, SEH, `RtlVirtualUnwind`, MSVC `longjmp`, and stack backtraces)
 /// and whenever a program links an Objective-C unwinder ([[UnitUnwind]]).
@@ -340,7 +352,7 @@ priv const STACK_PROBE_APPLE_ARM64_ATTRS: str = " \"probe-stack\"=\"inline-asm\"
 ///   16-byte SP rounding on non-entry `alloca`s under `inline-asm` probing. Upstream non-Windows
 ///   AArch64 inline probing requires LLVM 18+.
 pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
-    if target_is_wasm(target) { "" }
+    if target_is_wasm(target) || target is LlvmTarget.Esp32s3 { "" }
     else if target_is_coff(target) { STACK_PROBE_WIN_ATTRS }
     else if target_is_apple_arm64(target) { STACK_PROBE_APPLE_ARM64_ATTRS }
     else { STACK_PROBE_NATIVE_ATTRS }
@@ -352,6 +364,7 @@ pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
 pub fn unit_attrs_for(u: UnitUnwind, target: LlvmTarget, attrs: TargetCpuAttrs) -> str {
     let probe = unit_stack_probe_attrs(target)
     let suffix = target_cpu_attr_suffix(attrs)
+    if target is LlvmTarget.Esp32s3 { return format_unit_attrs_for(u, target, "${probe}${suffix}") }
     if probe == "" && suffix == "" { return unit_attrs(u) }
     format_unit_attrs(u, "${probe}${suffix}")
 }
@@ -423,7 +436,8 @@ pub fn target_setjmp_abi(t: LlvmTarget) -> TargetSetjmpAbi {
         | LlvmTarget.Aarch64Watchos
         | LlvmTarget.Aarch64WatchosSimulator
         | LlvmTarget.Wasm32Unknown
-        | LlvmTarget.Wasm32Wasi => {
+        | LlvmTarget.Wasm32Wasi
+        | LlvmTarget.Esp32s3 => {
             let nonlazy = target_uses_nonlazybind(t)
             let jmp_buf_bytes: u64 = if t is LlvmTarget.Aarch64Linux { 320 } else { 256 }
             TargetSetjmpAbi {

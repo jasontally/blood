@@ -489,7 +489,7 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             emit_ir4(mut out, fe, "  %vsp_~n = inttoptr i64 ~0 to ptr\n  store volatile ~1 ~2, ptr %vsp_~n, align ~3\n", n, reg_ssa(fe, addr), ity, reg_ssa(fe, val), ir_id("", al))
         }
         BirOp.Park { op: park_op, addr, expected } => {
-            if target_is_wasm(c.target) { return }
+            if target_is_wasm(c.target) || target_is_bare_metal(c.target) { return }
             let n = fresh_tmp(mut fe)
             let a = reg_ssa(fe, addr)
             if target_is_darwin(c.target) {
@@ -544,6 +544,7 @@ pub fn push_runtime_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
             }
         }
         BirOp.Fork { step } => push_fork_op(mut out, mut fe, c, m, mut memo, step)?
+        BirOp.TargetOp { dst, kind, args } => emit_target_op(mut out, mut fe, c, dst, kind, args),
         _ => fail BodyGap { reason: "runtime primitive emitter received a foreign op" }
     }
 }
@@ -678,6 +679,88 @@ priv fn volatile_width_ok(arch: TargetArch, w: AtomWidth) -> bool {
         .U8 | .U16 | .U32 => true
         .U64 => match arch {
             .Aarch64 | .X86_64 | .Wasm32 => true
+            .Xtensa => false
+        }
+    }
+}
+
+/// Target-scoped machine primitives: esp32s3 emits calls to compiler runtime helpers; every
+/// other target traps (no silent no-op).
+priv fn emit_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, kind: TargetOpKind, args: Vec<u32>) {
+    if c.target != LlvmTarget.Esp32s3 {
+        let d = reg_ssa(fe, dst)
+        match kind {
+            TargetOpKind.IrqRestore | TargetOpKind.SpecialWrite | TargetOpKind.ContextSwitch | TargetOpKind.Halt | TargetOpKind.Syscall => {
+                emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
+            }
+            _ => emit_ir1(mut out, fe, "  ~0 = add i32 0, 0\n", 0, d),
+        }
+        emit_ir0(mut out, fe, "  call void @llvm.trap()\n  unreachable\n", 0)
+        return
+    }
+    let d = reg_ssa(fe, dst)
+    match kind {
+        TargetOpKind.IrqSave => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_irq_save", "declare i32 @__blood_xtensa_irq_save() nounwind"))
+            emit_ir1(mut out, fe, "  ~0 = call i32 @__blood_xtensa_irq_save()\n", 0, d)
+        }
+        TargetOpKind.IrqRestore => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_irq_restore", "declare void @__blood_xtensa_irq_restore(i32) nounwind"))
+            emit_ir1(mut out, fe, "  call void @__blood_xtensa_irq_restore(i32 ~0)\n", 0, reg_ssa(fe, args[0]))
+            emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
+        }
+        TargetOpKind.CoreId => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_core_id", "declare i32 @__blood_xtensa_core_id() nounwind"))
+            emit_ir1(mut out, fe, "  ~0 = call i32 @__blood_xtensa_core_id()\n", 0, d)
+        }
+        TargetOpKind.SpecialRead => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_special_read", "declare i32 @__blood_xtensa_special_read(i32) nounwind"))
+            emit_ir2(mut out, fe, "  ~0 = call i32 @__blood_xtensa_special_read(i32 ~1)\n", 0, d, reg_ssa(fe, args[0]))
+        }
+        TargetOpKind.SpecialWrite => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_special_write", "declare void @__blood_xtensa_special_write(i32, i32) nounwind"))
+            emit_ir2(mut out, fe, "  call void @__blood_xtensa_special_write(i32 ~0, i32 ~1)\n", 0, reg_ssa(fe, args[0]), reg_ssa(fe, args[1]))
+            emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
+        }
+        TargetOpKind.ContextSwitch => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_context_switch", "declare void @__blood_xtensa_context_switch(i32, i32) nounwind"))
+            emit_ir2(mut out, fe, "  call void @__blood_xtensa_context_switch(i32 ~0, i32 ~1)\n", 0, reg_ssa(fe, args[0]), reg_ssa(fe, args[1]))
+            emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
+        }
+        TargetOpKind.ContextPrepare => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_context_prepare", "declare i32 @__blood_xtensa_context_prepare(i32, i32, i32, i32) nounwind"))
+            out.push("  "); out.push(d); out.push(" = call i32 @__blood_xtensa_context_prepare(i32 "); out.push(reg_ssa(fe, args[0])); out.push(", i32 "); out.push(reg_ssa(fe, args[1])); out.push(", i32 "); out.push(reg_ssa(fe, args[2])); out.push(", i32 "); out.push(reg_ssa(fe, args[3])); out.push(")")
+            push_inst_end(mut out, fe)
+        }
+        TargetOpKind.Halt => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_halt", "declare void @__blood_xtensa_halt() noreturn nounwind"))
+            emit_ir0(mut out, fe, "  call void @__blood_xtensa_halt()\n", 0)
+            emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
+        }
+        TargetOpKind.FnAddr => {
+            // A captureless Blood fn value is { code: ptr, env: ptr } in its home cell.
+            // A borrowed/parameter fn value is homed at its slot pointer (for example
+            // `%arg_0`); only a scratch home uses `%areg_<reg>`.
+            let home = reg_home_ptr(fe, args[0])
+            let base = if home == "" { ir_id("%areg_", args[0].to_u64()) } else { home }
+            emit_ir2(mut out, fe, "  %fna_~n = load ptr, ptr ~0, align ~p\n  ~1 = ptrtoint ptr %fna_~n to i32\n", 0, base, d)
+        }
+        TargetOpKind.PortRootAddr => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_port_root_addr", "declare i64 @__blood_xtensa_port_root_addr() nounwind"))
+            emit_ir1(mut out, fe, "  ~0 = call i64 @__blood_xtensa_port_root_addr()\n", 0, d)
+        }
+        TargetOpKind.TaskTrampolineAddr => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_task_trampoline_addr", "declare i32 @__blood_xtensa_task_trampoline_addr() nounwind"))
+            emit_ir1(mut out, fe, "  ~0 = call i32 @__blood_xtensa_task_trampoline_addr()\n", 0, d)
+        }
+        TargetOpKind.Syscall => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_syscall", "declare void @__blood_xtensa_syscall() nounwind"))
+            emit_ir0(mut out, fe, "  call void @__blood_xtensa_syscall()\n", 0)
+            emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
+        }
+        TargetOpKind.StartCore1 => {
+            fe.traps.sites.push(decl_row("@__blood_xtensa_start_core1", "declare i32 @__blood_xtensa_start_core1(i32) nounwind"))
+            emit_ir2(mut out, fe, "  ~0 = call i32 @__blood_xtensa_start_core1(i32 ~1)\n", 0, d, reg_ssa(fe, args[0]))
         }
     }
 }
