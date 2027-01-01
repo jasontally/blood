@@ -132,7 +132,10 @@ priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
 
 priv fn port_virt_tick_disarm(core: u32) {
     port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, 0xFFFF_FFFF_FFFF_FFFFu64)
-    std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
+    // mie.MTIE is hart-local: only clear it when stopping the calling hart's own timer.
+    if core == std.target.core_id() {
+        std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
+    }
 }
 
 /// Reads a little-endian 64-bit MMIO register as two 32-bit volatile accesses, so shared
