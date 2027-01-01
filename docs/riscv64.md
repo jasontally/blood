@@ -47,7 +47,9 @@ address-ordered coalescing free list.
 
 ## `std.target` / `std.port` (RTOS ports)
 
-- `PortMode` reads `2`. `irq_save`/`irq_restore` mask `mstatus.MIE`; `core_id` is 0.
+- `PortMode` reads `2`. `irq_save`/`irq_restore` mask `mstatus.MIE`; `core_id` reads
+  `mhartid`. `std.port.select_machine(.SifiveU)` selects the QEMU `sifive_u` machine (same
+  CLINT/PLIC addresses, 1 MHz CLINT timebase instead of 10 MHz; default/`.QemuVirt` is 10 MHz).
 - Context frames are 256 bytes, or 528 bytes with `f0`-`f31`/`fcsr`; `mstatus` is restored with
   `MPP=M`, `MPIE=1`, and `FS`/`VS=Initial` so tasks may use the FPU and vector unit.
 - A vector task's `v0`-`v31` are saved below the GPR frame in a `vlenb`-sized area together with

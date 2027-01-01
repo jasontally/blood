@@ -70,20 +70,33 @@ priv fn port_rv32_virt() -> bool {
     std.target.special_read(.PortMode) == 3u32
 }
 
-/// Hardware machine for the RV32 bare-metal runtime. ESP32-C6 is the default when
-/// `select_machine` is never called; QEMU `virt` selects CLINT/PLIC at 0x02000000/0x0c000000.
-/// RV64 targets are always QEMU `virt` and ignore this call.
+/// Hardware machine for the bare-metal runtime. ESP32-C6 is the RV32 default when
+/// `select_machine` is never called; QEMU `virt` (CLINT 10 MHz) and QEMU `sifive_u`
+/// (CLINT 1 MHz, same CLINT/PLIC addresses) select their machine before `init`.
 @derive(Eq, Copy)
-pub enum Machine { Esp32C6, QemuVirt }
+pub enum Machine { Esp32C6, QemuVirt, SifiveU }
 
-/// Selects the RV32 machine before `purebloodedrtos.init`. No-op on RV64 `virt`.
+priv fn port_machine_addr() -> u64 {
+    // RV32 keeps the word at port_block+5752; RV64 uses a reserved slot after its IRQ table.
+    port_block_addr() + if port_wide() { 12640u64 } else { 5752u64 }
+}
+
+/// Selects the machine before `purebloodedrtos.init`.
 pub fn select_machine(machine: Machine) {
-    if port_wide() { return }
     let v: u32 = match machine {
         Machine.Esp32C6 => 0u32,
         Machine.QemuVirt => 1u32,
+        Machine.SifiveU => 2u32,
     }
-    std.rt.cell_store_at<u32>(port_block_addr() + 5752u64, v)
+    std.rt.cell_store_at<u32>(port_machine_addr(), v)
+}
+
+/// Returns the selected machine; RV64 defaults to QEMU `virt` when never selected.
+pub fn current_machine() -> Machine {
+    let v = std.rt.cell_load_at<u32>(port_machine_addr())
+    if v == 2u32 { Machine.SifiveU }
+    else if v == 1u32 || port_wide() { Machine.QemuVirt }
+    else { Machine.Esp32C6 }
 }
 
 // Shared QEMU virt (CLINT/PLIC) helpers used by both RV64 (PortMode 2) and RV32 (PortMode 3).
@@ -119,10 +132,11 @@ priv fn port_plic_disable(core: u32, source: u32) {
     port_plic_set_enable(core, source, false)
 }
 
-/// Arms the CLINT machine timer for `core` at `hz` (10 MHz timebase) and enables mie.MTIE.
-/// Returns the period in ticks, or None when the period does not fit.
+/// Arms the CLINT machine timer for `core` at `hz` (10 MHz on QEMU `virt`, 1 MHz on
+/// `sifive_u`) and enables mie.MTIE. Returns the period in ticks, or None when it does not fit.
 priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
-    let period64 = 10_000_000u64 / hz.to_u64()
+    let timebase: u64 = if current_machine() is Machine.SifiveU { 1_000_000u64 } else { 10_000_000u64 }
+    let period64 = timebase / hz.to_u64()
     if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return Option.None }
     let now = port_mmio_read64(0x0200_BFF8u64)
     port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, now + period64)
