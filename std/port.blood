@@ -86,6 +86,51 @@ pub fn select_machine(machine: Machine) {
     std.rt.cell_store_at<u32>(port_block_addr() + 5752u64, v)
 }
 
+// Shared QEMU virt (CLINT/PLIC) helpers used by both RV64 (PortMode 2) and RV32 (PortMode 3).
+// ESP32-C6 (PortMode 1) and Xtensa never enter these paths.
+
+priv fn port_plic_source_setup(core: u32, source: u32, priority: u32) {
+    // QEMU virt PLIC: source priority is global; threshold is per M-mode context (2*core).
+    std.hw.mmio_write32(0x0c00_0000u64 + source.to_u64() * 4u64, priority)
+    let ctx = core.to_u64() * 2u64
+    std.hw.mmio_write32(0x0c20_0000u64 + ctx * 0x1000u64, 0u32)
+}
+
+priv fn port_plic_set_enable(core: u32, source: u32, enable: bool) {
+    let ctx = core.to_u64() * 2u64
+    let word = 0x0c00_2000u64 + ctx * 0x80u64 + (source / 32u32).to_u64() * 4u64
+    let bit = 1u32 << (source % 32u32).to_u8().to_u32()
+    if enable { std.hw.mmio_write32(word, std.hw.mmio_read32(word) | bit) }
+    else { std.hw.mmio_write32(word, std.hw.mmio_read32(word) & ~bit) }
+}
+
+priv fn port_plic_enable(core: u32, source: u32) {
+    port_plic_set_enable(core, source, true)
+    port_plic_source_setup(core, source, 1u32)
+    // mie.MEIE (bit 11) lets machine external interrupts reach the trap vector.
+    std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 2048u32)
+}
+
+priv fn port_plic_disable(core: u32, source: u32) {
+    port_plic_set_enable(core, source, false)
+}
+
+/// Arms the CLINT machine timer for `core` at `hz` (10 MHz timebase) and enables mie.MTIE.
+/// Returns the period in ticks, or None when the period does not fit.
+priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
+    let period64 = 10_000_000u64 / hz.to_u64()
+    if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return Option.None }
+    let now = port_mmio_read64(0x0200_BFF8u64)
+    port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, now + period64)
+    std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 128u32)
+    Option.Some(period64)
+}
+
+priv fn port_virt_tick_disarm(core: u32) {
+    port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, 0xFFFF_FFFF_FFFF_FFFFu64)
+    std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
+}
+
 /// Reads a little-endian 64-bit MMIO register as two 32-bit volatile accesses, so shared
 /// firmware code compiles on RV32 targets where a 64-bit volatile access is not one instruction.
 /// Used for CLINT `mtime`, which supports 4-byte accesses on QEMU `virt`.
@@ -467,16 +512,14 @@ pub fn irq_register(source: u32, priority: u32, handler: fn(u32) -> ()) -> bool 
         std.rt.cell_store_at<u64>(slot + 0u64, code)
         std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
         std.rt.cell_store_at<u32>(slot + 12u64, priority)
-        // PLIC source priority register (hart 0 M-mode context).
-        std.hw.mmio_write32(0x0c00_0000u64 + source.to_u64() * 4u64, priority)
+        port_plic_source_setup(core, source, priority)
         return true
     }
     std.rt.cell_store_at<u32>(slot + 0u64, priority)
     std.rt.cell_store_at<u32>(slot + 4u64, code.to_u32())
     std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
     if port_rv32_virt() {
-        // QEMU virt RV32 PLIC source priority (context 0).
-        std.hw.mmio_write32(0x0c00_0000u64 + source.to_u64() * 4u64, priority)
+        port_plic_source_setup(core, source, priority)
     }
     true
 }
@@ -501,22 +544,9 @@ pub fn irq_enable(source: u32) {
     if source >= 32u32 { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
-    if port_wide() {
-        let core = std.target.core_id()
-        let ctx = core.to_u64() * 2u64
-        let word = 0x0c00_2000u64 + ctx * 0x80u64 + (source / 32u32).to_u64() * 4u64
-        std.hw.mmio_write32(word, std.hw.mmio_read32(word) | (1u32 << (source % 32u32).to_u8().to_u32()))
-        // Enable PLIC delivery for this hart's M-mode context: threshold 0, and mie.MEIE
-        // (bit 11) so machine external interrupts reach the trap vector.
-        std.hw.mmio_write32(0x0c20_0000u64 + ctx * 0x1000u64, 0u32)
-        std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 2048u32)
-        return
-    }
-    if port_rv32_virt() {
-        let word = 0x0c00_2000u64 + (source / 32u32).to_u64() * 4u64
-        std.hw.mmio_write32(word, std.hw.mmio_read32(word) | (1u32 << (source % 32u32).to_u8().to_u32()))
-        std.hw.mmio_write32(0x0c20_0000u64, 0u32)
-        std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 2048u32)
+    if port_wide() || port_rv32_virt() {
+        let core = if port_wide() { std.target.core_id() } else { 0u32 }
+        port_plic_enable(core, source)
         return
     }
     let mask = 1u32 << source.to_u8().to_u32()
@@ -528,16 +558,9 @@ pub fn irq_disable(source: u32) {
     if source >= 32u32 { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
-    if port_wide() {
-        let core = std.target.core_id()
-        let ctx = core.to_u64() * 2u64
-        let word = 0x0c00_2000u64 + ctx * 0x80u64 + (source / 32u32).to_u64() * 4u64
-        std.hw.mmio_write32(word, std.hw.mmio_read32(word) & ~(1u32 << (source % 32u32).to_u8().to_u32()))
-        return
-    }
-    if port_rv32_virt() {
-        let word = 0x0c00_2000u64 + (source / 32u32).to_u64() * 4u64
-        std.hw.mmio_write32(word, std.hw.mmio_read32(word) & ~(1u32 << (source % 32u32).to_u8().to_u32()))
+    if port_wide() || port_rv32_virt() {
+        let core = if port_wide() { std.target.core_id() } else { 0u32 }
+        port_plic_disable(core, source)
         return
     }
     let mask = 1u32 << source.to_u8().to_u32()
@@ -578,40 +601,33 @@ priv const PORT_FROM_CPU0_REG: u64 = 0x600C_0030u64;
 pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
     if core >= 2u32 || hz == 0u32 { return false }
     if core != std.target.core_id() { return false }
-    if std.target.special_read(.PortMode) == 3u32 {
-        // RV32 QEMU virt single core: CLINT machine timer (10 MHz), PLIC at 0x0c000000.
-        if core != 0u32 { return false }
-        let period64 = 10_000_000u64 / hz.to_u64()
-        if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return false }
-        let tslot = port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
+    if port_rv32_virt() || port_wide() {
+        // QEMU virt CLINT machine timer (shared by RV32 single-core and RV64 per-hart).
+        let wide = port_wide()
+        if wide {
+            if core >= 2u32 || core != std.target.core_id() { return false }
+        } else if core != 0u32 { return false }
         let saved = std.port.interrupt_save()
         defer { std.port.interrupt_restore(saved) }
-        std.rt.cell_store_at<u32>(tslot + 0u64, port_nullary_addr(handler).to_u32())
-        std.rt.cell_store_at<u32>(tslot + 4u64, period64.to_u32())
-        std.rt.cell_store_at<u32>(tslot + 8u64, 1u32)
-        let now = port_mmio_read64(0x0200_BFF8u64)
-        port_mmio_write64(0x0200_4000u64, now + period64)
-        std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 128u32)
-        return true
-    }
-    if std.target.special_read(.PortMode) == 2u32 {
-        // RV64 QEMU virt: per-hart CLINT machine timer. mtime at 0x0200BFF8 is shared and
-        // mtimecmp for hart N is at 0x02004000 + 8*N, all on the 10 MHz timebase. The dispatcher
-        // calls the handler stored in that hart's tick slot on machine timer interrupt (mcause 7).
-        if core >= 2u32 || core != std.target.core_id() { return false }
-        let period64 = 10_000_000u64 / hz.to_u64()
-        if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return false }
-        let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
-        let saved = std.port.interrupt_save()
-        defer { std.port.interrupt_restore(saved) }
-        std.rt.cell_store_at<u64>(tslot + 0u64, port_nullary_addr(handler))
-        std.rt.cell_store_at<u64>(tslot + 8u64, period64)
-        let now = port_mmio_read64(0x0200_BFF8u64)
-        port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, now + period64)
-        // Enable machine timer interrupt (mie.MTIE, bit 7). Global mstatus.MIE is restored by
-        // the caller when it leaves the critical section.
-        std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 128u32)
-        return true
+        match port_virt_tick_arm(core, hz) {
+            .Some(period64) => {
+                let tslot = if wide {
+                    port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
+                } else {
+                    port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
+                }
+                if wide {
+                    std.rt.cell_store_at<u64>(tslot + 0u64, port_nullary_addr(handler))
+                    std.rt.cell_store_at<u64>(tslot + 8u64, period64)
+                } else {
+                    std.rt.cell_store_at<u32>(tslot + 0u64, port_nullary_addr(handler).to_u32())
+                    std.rt.cell_store_at<u32>(tslot + 4u64, period64.to_u32())
+                    std.rt.cell_store_at<u32>(tslot + 8u64, 1u32)
+                }
+                return true
+            }
+            .None => return false
+        }
     }
     if std.target.special_read(.PortMode) == 1u32 {
         // ESP32-C6 single core: SYSTIMER target0 periodic interrupt routed to
@@ -674,25 +690,21 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
 
 pub fn tick_timer_stop(core: u32) {
     if core >= 2u32 { return }
-    if std.target.special_read(.PortMode) == 3u32 {
+    if port_rv32_virt() || port_wide() {
+        let wide = port_wide()
         let saved = std.port.interrupt_save()
         defer { std.port.interrupt_restore(saved) }
-        let tslot = port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
-        std.rt.cell_store_at<u32>(tslot + 0u64, 0u32)
-        std.rt.cell_store_at<u32>(tslot + 4u64, 0u32)
-        std.rt.cell_store_at<u32>(tslot + 8u64, 0u32)
-        port_mmio_write64(0x0200_4000u64, 0xFFFF_FFFF_FFFF_FFFFu64)
-        std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
-        return
-    }
-    if std.target.special_read(.PortMode) == 2u32 {
-        let saved = std.port.interrupt_save()
-        defer { std.port.interrupt_restore(saved) }
-        let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
-        std.rt.cell_store_at<u64>(tslot + 0u64, 0u64)
-        std.rt.cell_store_at<u64>(tslot + 8u64, 0u64)
-        port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, 0xFFFF_FFFF_FFFF_FFFFu64)
-        std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
+        if wide {
+            let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
+            std.rt.cell_store_at<u64>(tslot + 0u64, 0u64)
+            std.rt.cell_store_at<u64>(tslot + 8u64, 0u64)
+        } else {
+            let tslot = port_block_addr() + PORT_TICK_BASE + core.to_u64() * PORT_TICK_CORE_STRIDE
+            std.rt.cell_store_at<u32>(tslot + 0u64, 0u32)
+            std.rt.cell_store_at<u32>(tslot + 4u64, 0u32)
+            std.rt.cell_store_at<u32>(tslot + 8u64, 0u32)
+        }
+        port_virt_tick_disarm(core)
         return
     }
     if std.target.special_read(.PortMode) == 1u32 {

@@ -44,7 +44,7 @@ priv fn riscv64_rt_ir(rt: RtInput) -> str fails { BodyGap } {
     let p = target_profile(target)
     let units = Rv64Units { fpu: p.has_hard_float_f32(), vec: p.has_vector_v() }
     let extra_ir = ""
-    push_riscv64_exit_hook(mut extra_ir)
+    push_riscv_exit_hook(mut extra_ir)
     push_riscv64_target_helpers(mut extra_ir, units)
     let extra_attrs = "attributes #3 = { naked nounwind \"no-builtins\" }\n"
     if rt.mode is RtMode.Program {
@@ -233,7 +233,7 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     // and halt if it returns. Up to 8 harts.
     out.push("@__blood_riscv_secondary_code = internal global i64 0, align 8\n")
     out.push("@__blood_riscv_secondary_stacks = internal global [131072 x i8] zeroinitializer, align 16\n")
-    out.push("define weak hidden i32 @__blood_riscv_start_core1(i32 %code32) #0 {\nentry:\n  %zeroc = icmp eq i32 %code32, 0\n  br i1 %zeroc, label %fail, label %chk_once\nchk_once:\n  %already = load volatile i64, ptr @__blood_riscv_secondary_code, align 8\n  %is_set = icmp ne i64 %already, 0\n  br i1 %is_set, label %fail, label %go\nfail:\n  ret i32 0\ngo:\n  %code = zext i32 %code32 to i64\n  store volatile i64 %code, ptr @__blood_riscv_secondary_code, align 8\n  call void asm sideeffect \"fence iorw, iorw\", \"~{memory}\"()\n  ; Wake hart 1 (CLINT MSIP at 0x02000000 + 4*1). The PureBloodedRTOS port uses two cores.\n  %mptr = inttoptr i64 33554436 to ptr\n  store volatile i32 1, ptr %mptr, align 4\n  ret i32 1\n}\n\n")
+    out.push("define weak hidden i32 @__blood_riscv_start_core1(i32 %code32) #0 {\nentry:\n  %zeroc = icmp eq i32 %code32, 0\n  br i1 %zeroc, label %fail, label %chk_once\nchk_once:\n  %already = load volatile i64, ptr @__blood_riscv_secondary_code, align 8\n  %is_set = icmp ne i64 %already, 0\n  br i1 %is_set, label %fail, label %go\nfail:\n  ret i32 0\ngo:\n  %code = zext i32 %code32 to i64\n  store volatile i64 %code, ptr @__blood_riscv_secondary_code, align 8\n  call void asm sideeffect \"fence iorw, iorw\", \"~{memory}\"()\n  ; Wake hart 1 (CLINT MSIP at 0x02000000 + 4*1). The PureBloodedRTOS port uses two cores.\n  %mptr = inttoptr i64 ${RISCV_CLINT_MSIP + 4u64} to ptr\n  store volatile i32 1, ptr %mptr, align 4\n  ret i32 1\n}\n\n")
 
     out.push("define weak hidden i64 @__blood_riscv_port_root_addr() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_port_block to i64\n  ret i64 %p\n}\n\n")
     out.push("define weak hidden void @__blood_riscv_task_trampoline(i64 %slot) #0 {\nentry:\n  %slotp = inttoptr i64 %slot to ptr\n  %codep = getelementptr inbounds i8, ptr %slotp, i64 24\n  %code64 = load i64, ptr %codep, align 8\n  %argp = getelementptr inbounds i8, ptr %slotp, i64 32\n  %arg64 = load i64, ptr %argp, align 8\n  %arg32 = trunc i64 %arg64 to i32\n  %fn = inttoptr i64 %code64 to ptr\n  call fastcc void %fn(i32 %arg32, ptr null)\n  call void @__blood_riscv_halt()\n  unreachable\n}\n\n")
@@ -350,10 +350,10 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     out.push("  %code64 = and i64 %mcause, 255\n  %isint = icmp slt i64 %mcause, 0\n  %iscode7 = icmp eq i64 %code64, 7\n  %istick = and i1 %iscode7, %isint\n  br i1 %istick, label %tick, label %not_tick\n")
     out.push("not_tick:\n  %iscode3 = icmp eq i64 %code64, 3\n  %issoft = and i1 %iscode3, %isint\n  br i1 %issoft, label %soft, label %not_soft\n")
     out.push("not_soft:\n  %iscode11 = icmp eq i64 %code64, 11\n  %isext = and i1 %iscode11, %isint\n  br i1 %isext, label %ext, label %after_handler\n")
-    out.push("tick:\n  %mca = add i64 33570816, %h8\n  %mcp = inttoptr i64 %mca to ptr\n  %tsf = add i64 %base, 8288\n  %tsf2 = add i64 %tsf, %h16\n  %tsp = inttoptr i64 %tsf2 to ptr\n  %th = load i64, ptr %tsp, align 8\n  %thz = icmp eq i64 %th, 0\n  br i1 %thz, label %tick_disarm, label %tick_rearm\n")
-    out.push("tick_rearm:\n  %mtp = inttoptr i64 33603576 to ptr\n  %now = load volatile i64, ptr %mtp, align 8\n  %php = getelementptr inbounds i8, ptr %tsp, i64 8\n  %per = load i64, ptr %php, align 8\n  %next = add i64 %now, %per\n  store volatile i64 %next, ptr %mcp, align 8\n  %tfn = inttoptr i64 %th to ptr\n  call fastcc void %tfn(ptr null)\n  br label %after_handler\n")
+    out.push("tick:\n  %mca = add i64 ${RISCV_CLINT_MTIMECMP}, %h8\n  %mcp = inttoptr i64 %mca to ptr\n  %tsf = add i64 %base, 8288\n  %tsf2 = add i64 %tsf, %h16\n  %tsp = inttoptr i64 %tsf2 to ptr\n  %th = load i64, ptr %tsp, align 8\n  %thz = icmp eq i64 %th, 0\n  br i1 %thz, label %tick_disarm, label %tick_rearm\n")
+    out.push("tick_rearm:\n  %mtp = inttoptr i64 ${RISCV_CLINT_MTIME} to ptr\n  %now = load volatile i64, ptr %mtp, align 8\n  %php = getelementptr inbounds i8, ptr %tsp, i64 8\n  %per = load i64, ptr %php, align 8\n  %next = add i64 %now, %per\n  store volatile i64 %next, ptr %mcp, align 8\n  %tfn = inttoptr i64 %th to ptr\n  call fastcc void %tfn(ptr null)\n  br label %after_handler\n")
     out.push("tick_disarm:\n  store volatile i64 -1, ptr %mcp, align 8\n  br label %after_handler\n")
-    out.push("soft:\n  %msa = add i64 33554432, %h4\n  %msip = inttoptr i64 %msa to ptr\n  store volatile i32 0, ptr %msip, align 4\n  %csf = add i64 %base, 8416\n  %csf2 = add i64 %csf, %h16\n  %scsp = inttoptr i64 %csf2 to ptr\n  %sch = load i64, ptr %scsp, align 8\n  %schz = icmp eq i64 %sch, 0\n  br i1 %schz, label %after_handler, label %soft_call\n")
+    out.push("soft:\n  %msa = add i64 ${RISCV_CLINT_MSIP}, %h4\n  %msip = inttoptr i64 %msa to ptr\n  store volatile i32 0, ptr %msip, align 4\n  %csf = add i64 %base, 8416\n  %csf2 = add i64 %csf, %h16\n  %scsp = inttoptr i64 %csf2 to ptr\n  %sch = load i64, ptr %scsp, align 8\n  %schz = icmp eq i64 %sch, 0\n  br i1 %schz, label %after_handler, label %soft_call\n")
     out.push("soft_call:\n  %scfn = inttoptr i64 %sch to ptr\n  call fastcc void %scfn(ptr null)\n  br label %after_handler\n")
     out.push("ext:\n  %cbh = shl i64 %hart, 13\n  %cbase = add i64 203423744, %cbh\n  %cclaim = add i64 %cbase, 4\n  %claimp = inttoptr i64 %cclaim to ptr\n  br label %ext_loop\n")
     out.push("ext_loop:\n  %claim = load volatile i32, ptr %claimp, align 4\n  %cz = icmp eq i32 %claim, 0\n  br i1 %cz, label %after_handler, label %ext_have\n")
@@ -381,10 +381,6 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     out.push("@llvm.used = appending global [8 x ptr] [ptr @__blood_riscv_vector_table, ptr @__blood_riscv_interrupt_entry, ptr @__blood_riscv_exception_entry, ptr @__blood_riscv_restore_frame, ptr @__blood_riscv_isr_dispatch, ptr @__blood_riscv_vectors_install, ptr @__blood_riscv_secondary_code, ptr @__blood_riscv_secondary_stacks], section \"llvm.metadata\"\n\n")
 }
 
-/// Default weak bare-metal exit hook: halts the core in a `wfi` loop.
-priv fn push_riscv64_exit_hook(mut out: str) {
-    out.push("define weak void @__blood_bare_metal_exit(i32 %code) noreturn #0 {\nentry:\n  br label %halt\nhalt:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\n}\n\n")
-}
 
 /// Weak bare-metal `_start` entry placed in `.text.init` for `RtMode.Program` executables.
 priv fn push_riscv64_start(mut out: str, units: Rv64Units) {

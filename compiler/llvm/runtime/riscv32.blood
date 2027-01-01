@@ -33,7 +33,7 @@ priv fn riscv32_rt_ir(rt: RtInput) -> str fails { BodyGap } {
         _ => fail BodyGap { reason: "bare-metal RISC-V runtime requires riscv32imac or riscv32imafc, got ${rt.target}" }
     }
     let extra_ir = ""
-    push_riscv32_exit_hook(mut extra_ir)
+    push_riscv_exit_hook(mut extra_ir)
     push_riscv32_target_helpers(mut extra_ir, target_profile(target).has_hard_float_f32())
     let extra_attrs = "attributes #3 = { naked nounwind \"no-builtins\" }\n"
     if rt.mode is RtMode.Program {
@@ -304,11 +304,11 @@ priv fn push_riscv32_target_helpers(mut out: str, fpu: bool) {
     // Read mtime as hi, lo, hi and retry if the high word moved, so a low-word wrap between
     // reads never produces a next-compare value ~2^32 ticks late.
     out.push("vtick_rearm:\n  br label %mtread\n")
-    out.push("mtread:\n  %mthp = inttoptr i32 33603580 to ptr\n  %mtlp = inttoptr i32 33603576 to ptr\n  %hi1 = load volatile i32, ptr %mthp, align 4\n  %lo1 = load volatile i32, ptr %mtlp, align 4\n  %hi2 = load volatile i32, ptr %mthp, align 4\n  %hisame = icmp eq i32 %hi1, %hi2\n  br i1 %hisame, label %mtdone, label %mtread\n")
-    out.push("mtdone:\n  %mthi = phi i32 [ %hi2, %mtread ]\n  %mtlo = phi i32 [ %lo1, %mtread ]\n  %vphp = getelementptr inbounds i8, ptr %vtsp, i32 4\n  %vper = load i32, ptr %vphp, align 4\n  %nlo = add i32 %mtlo, %vper\n  %vcy = icmp ult i32 %nlo, %mtlo\n  %vcyz = zext i1 %vcy to i32\n  %nhi = add i32 %mthi, %vcyz\n  %mcl = inttoptr i32 33570816 to ptr\n  %mch = inttoptr i32 33570820 to ptr\n  store volatile i32 -1, ptr %mch, align 4\n  store volatile i32 %nlo, ptr %mcl, align 4\n  store volatile i32 %nhi, ptr %mch, align 4\n  %vtfn = inttoptr i32 %vth to ptr\n  call fastcc void %vtfn(ptr null)\n  br label %after_handler\n")
-    out.push("vtick_disarm:\n  %mcl2 = inttoptr i32 33570816 to ptr\n  %mch2 = inttoptr i32 33570820 to ptr\n  store volatile i32 -1, ptr %mch2, align 4\n  store volatile i32 -1, ptr %mcl2, align 4\n  br label %after_handler\n")
+    out.push("mtread:\n  %mthp = inttoptr i32 ${RISCV_CLINT_MTIME + 4u64} to ptr\n  %mtlp = inttoptr i32 ${RISCV_CLINT_MTIME} to ptr\n  %hi1 = load volatile i32, ptr %mthp, align 4\n  %lo1 = load volatile i32, ptr %mtlp, align 4\n  %hi2 = load volatile i32, ptr %mthp, align 4\n  %hisame = icmp eq i32 %hi1, %hi2\n  br i1 %hisame, label %mtdone, label %mtread\n")
+    out.push("mtdone:\n  %mthi = phi i32 [ %hi2, %mtread ]\n  %mtlo = phi i32 [ %lo1, %mtread ]\n  %vphp = getelementptr inbounds i8, ptr %vtsp, i32 4\n  %vper = load i32, ptr %vphp, align 4\n  %nlo = add i32 %mtlo, %vper\n  %vcy = icmp ult i32 %nlo, %mtlo\n  %vcyz = zext i1 %vcy to i32\n  %nhi = add i32 %mthi, %vcyz\n  %mcl = inttoptr i32 ${RISCV_CLINT_MTIMECMP} to ptr\n  %mch = inttoptr i32 ${RISCV_CLINT_MTIMECMP + 4u64} to ptr\n  store volatile i32 -1, ptr %mch, align 4\n  store volatile i32 %nlo, ptr %mcl, align 4\n  store volatile i32 %nhi, ptr %mch, align 4\n  %vtfn = inttoptr i32 %vth to ptr\n  call fastcc void %vtfn(ptr null)\n  br label %after_handler\n")
+    out.push("vtick_disarm:\n  %mcl2 = inttoptr i32 ${RISCV_CLINT_MTIMECMP} to ptr\n  %mch2 = inttoptr i32 ${RISCV_CLINT_MTIMECMP + 4u64} to ptr\n  store volatile i32 -1, ptr %mch2, align 4\n  store volatile i32 -1, ptr %mcl2, align 4\n  br label %after_handler\n")
     out.push("vext:\n  br label %vext_loop\n")
-    out.push("vext_loop:\n  %claimp = inttoptr i32 203423748 to ptr\n  %claim = load volatile i32, ptr %claimp, align 4\n  %cz = icmp eq i32 %claim, 0\n  br i1 %cz, label %after_handler, label %vext_have\n")
+    out.push("vext_loop:\n  %claimp = inttoptr i32 ${RISCV_PLIC_CLAIM0} to ptr\n  %claim = load volatile i32, ptr %claimp, align 4\n  %cz = icmp eq i32 %claim, 0\n  br i1 %cz, label %after_handler, label %vext_have\n")
     out.push("vext_have:\n  %cge = icmp uge i32 %claim, 32\n  br i1 %cge, label %vext_complete, label %vext_lookup\n")
     out.push("vext_lookup:\n  %vio = shl i32 %claim, 4\n  %vg0 = add i32 %base, 4640\n  %vg1 = add i32 %vg0, %vio\n  %vgp = inttoptr i32 %vg1 to ptr\n  %vghp = getelementptr inbounds i8, ptr %vgp, i32 4\n  %vgh = load i32, ptr %vghp, align 4\n  %vgfp = getelementptr inbounds i8, ptr %vgp, i32 8\n  %vgflag = load i32, ptr %vgfp, align 4\n  %vgfo = icmp ne i32 %vgflag, 0\n  %vgho = icmp ne i32 %vgh, 0\n  %vgok = and i1 %vgfo, %vgho\n  br i1 %vgok, label %vext_call, label %vext_complete\n")
     out.push("vext_call:\n  %vgfn = inttoptr i32 %vgh to ptr\n  call fastcc void %vgfn(i32 %claim, ptr null)\n  br label %vext_complete\n")
@@ -339,12 +339,6 @@ priv fn push_riscv32_target_helpers(mut out: str, fpu: bool) {
     out.push("@llvm.used = appending global [6 x ptr] [ptr @__blood_riscv_vector_table, ptr @__blood_riscv_interrupt_entry, ptr @__blood_riscv_exception_entry, ptr @__blood_riscv_restore_frame, ptr @__blood_riscv_isr_dispatch, ptr @__blood_riscv_vectors_install], section \"llvm.metadata\"\n\n")
 }
 
-/// Default weak bare-metal exit hook: halts the core in a `wfi` loop. Board HALs, RTOS shims, or
-/// emulator harnesses (e.g. QEMU SiFive Test Finisher) may define a strong `@__blood_bare_metal_exit`
-/// to power off or reset cleanly.
-priv fn push_riscv32_exit_hook(mut out: str) {
-    out.push("define weak void @__blood_bare_metal_exit(i32 %code) noreturn #0 {\nentry:\n  br label %halt\nhalt:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\n}\n\n")
-}
 
 /// Weak bare-metal `_start` entry placed in `.text.init` for `RtMode.Program` executables.
 ///

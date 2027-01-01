@@ -1,0 +1,20 @@
+/// Shared RISC-V bare-metal runtime facts used by both `riscv32.blood` and `riscv64.blood`:
+/// QEMU `virt` CLINT/PLIC addresses and the default weak bare-metal exit hook.
+namespace compiler;
+
+/// CLINT base (`msip` per-hart at +4*hart, `mtimecmp` at 0x02004000 + 8*hart, `mtime` at
+/// 0x0200BFF8) and PLIC bases (priority 0x0c000000, enable 0x0c002000, context-0 claim at
+/// 0x0c200004) on QEMU `virt`.
+priv const RISCV_CLINT_MSIP: u64 = 0x0200_0000u64;
+priv const RISCV_CLINT_MTIMECMP: u64 = 0x0200_4000u64;
+priv const RISCV_CLINT_MTIME: u64 = 0x0200_BFF8u64;
+priv const RISCV_PLIC_PRIORITY: u64 = 0x0c00_0000u64;
+priv const RISCV_PLIC_ENABLE: u64 = 0x0c00_2000u64;
+priv const RISCV_PLIC_CLAIM0: u64 = 0x0c20_0004u64;
+
+/// Default weak bare-metal exit hook: halts the core in a `wfi` loop. Board HALs, RTOS shims,
+/// or emulator harnesses (for example the QEMU SiFive test finisher) may define a strong
+/// `@__blood_bare_metal_exit` to power off or reset cleanly.
+priv fn push_riscv_exit_hook(mut out: str) {
+    out.push("define weak void @__blood_bare_metal_exit(i32 %code) noreturn #0 {\nentry:\n  br label %halt\nhalt:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\n}\n\n")
+}
