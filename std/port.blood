@@ -475,6 +475,10 @@ pub fn irq_disable(source: u32) {
     std.target.special_write(.Intenable, en & (mask ^ 0xFFFF_FFFFu32))
 }
 
+/// Clears a pending interrupt source. On RV32/Xtensa this writes the target interrupt-clear
+/// register. On the RV64 QEMU `virt` port (`PortMode == 2`) this is a documented no-op: the
+/// PLIC has no pending-clear register (pending clears when the source deasserts or is claimed
+/// and completed by `irq_register`/ISR dispatch), and the CLINT timer is re-armed in the ISR.
 pub fn irq_clear_pending(source: u32) {
     if source >= 32u32 { return }
     if port_wide() { return }

@@ -246,6 +246,16 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     // the same TLS block; Blood globals on freestanding RV64 live in .tdata/.tbss.
     out.push("  %tpcur = call i64 asm sideeffect \"mv $0, tp\", \"=r\"()\n  %tpset = icmp ne i64 %threadptr, 0\n  %tpval = select i1 %tpset, i64 %threadptr, i64 %tpcur\n  %tpp = getelementptr inbounds i8, ptr %p, i64 8\n  store i64 %tpval, ptr %tpp, align 8\n")
     out.push("  %msp = getelementptr inbounds i8, ptr %p, i64 240\n  store i64 ${init_mstatus}, ptr %msp, align 8\n")
+    if vec {
+        // Initialize the fresh task's vector header below the frame (base = align_down(sp -
+        // 32*vlenb - 32, vlenb)) so its first restore sees a valid vtype/vl/vcsr instead of
+        // uninitialized stack bytes: vcsr = 0, vtype = e8,m1 (0), vl = VLMAX = vlenb.
+        out.push("  %vl64 = call i64 asm sideeffect \"csrr $0, vlenb\", \"=r,~{memory}\"()\n")
+        out.push("  %v32 = mul i64 %vl64, 32\n  %v32p = add i64 %v32, 32\n  %vtmp = sub i64 %sp, %v32p\n  %vneg = sub i64 0, %vl64\n  %vbase = and i64 %vtmp, %vneg\n  %vhdr = add i64 %vbase, %v32\n")
+        out.push("  %vp0 = inttoptr i64 %vhdr to ptr\n  store i64 0, ptr %vp0, align 8\n")
+        out.push("  %vty = getelementptr inbounds i8, ptr %vp0, i64 8\n  store i64 0, ptr %vty, align 8\n")
+        out.push("  %vll = getelementptr inbounds i8, ptr %vp0, i64 16\n  store i64 %vl64, ptr %vll, align 8\n")
+    }
     out.push("  ret i64 %sp\n}\n\n")
 
     // Shared restore: vectors/FP first (using t regs before they are loaded), then mepc/mstatus,
