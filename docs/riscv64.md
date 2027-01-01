@@ -67,9 +67,12 @@ address-ordered coalescing free list.
   timebase, UART1 `0xd4110000` stride 4, no PLIC). `.XiangshanKunminghu` selects QEMU
   `xiangshan-kunminghu` (boot at `0x80000000` via `-bios`, ACLINT `0x38000000` with
   mtimecmp `+0x4000` / mtime `+0xBFF8` / MSIP `+0` at 1 MHz, serial `0x310b0000` stride 4,
-  no PLIC). `.MicrochipIcicle`, `.Spike`, `.K230`, `.MilkvDuo`, `.RiscvServerRef`,
-  `.TtAtlantis` and `.XiangshanKunminghu` on RV32, and `.SifiveE`/`.Opentitan` on RV64,
-  fail closed. QEMU's `microchip-icicle-kit` starts all harts at the kernel entry; `_start`
+  no PLIC). `.ShaktiC` selects QEMU `shakti_c` (RV64, 128 MiB RAM at `0x80000000` via
+  `-kernel`, ACLINT `0x02000000` at 10 MHz, PLIC `0x0c000000`, Shakti UART `0x00011300`;
+  QEMU marks the machine deprecated and unmaintained, and its UART has no wired PLIC
+  interrupt source). `.MicrochipIcicle`, `.Spike`, `.K230`, `.MilkvDuo`, `.RiscvServerRef`,
+  `.TtAtlantis`, `.XiangshanKunminghu` and `.ShaktiC` on RV32, and
+  `.SifiveE`/`.Opentitan` on RV64, fail closed. QEMU's `microchip-icicle-kit` starts all harts at the kernel entry; `_start`
   parks hart 1 while hart 0 (the E51 management core, RV64IMAC) runs the program, so use
   `riscv64imac`. Its MMUART0 at `0x20000000` is a 16550 with 4-byte register stride (LSR
   at `+0x14`, IER at `+0x4`) on PLIC source 90. QEMU `spike` has CLINT at `0x02000000` but

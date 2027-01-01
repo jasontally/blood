@@ -109,3 +109,5 @@ blood build --target riscv32imac --emit staticlib --emit-header mylib.h mylib -o
 - Both `ilp32` (`riscv32imac`) and `ilp32f` (`riscv32imafc`) C aggregate calling conventions are implemented to match Clang/LLVM, including hardware FP register passing for 1-float, 2-float, and float+integer structs and 8-FPR/8-GPR exhaustion fallback on `ilp32f`.
 
 QEMU machine timer helpers `std.port.qemu_time_hz()` and `std.port.qemu_time_now()` expose the selected machine timebase and current mtime/ibex-timer count for `runtime.Time` layers (ESP32-C6 continues to use its SYSTIMER layer).
+
+`.ShaktiC` is RV64-only and fails closed on RV32.

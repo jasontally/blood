@@ -82,10 +82,12 @@ priv fn port_rv32_virt() -> bool {
 /// `milkv-duo` (RV64, ACLINT `0x74000000`, PLIC `0x70000000`, DesignWare UART0 `0x04140000`)
 /// QEMU `riscv-server-ref` (RV64, ACLINT mtimer at `0x02000000`, no PLIC, NS16550 at
 /// `0x10000000`), QEMU `tt-atlantis` (RV64, boot at `0x0`, ACLINT `0xa2180000`, UART1
-/// `0xd4110000`, no PLIC) and QEMU `xiangshan-kunminghu` (RV64, ACLINT `0x38000000`,
-/// serial `0x310b0000`, no PLIC) select their machine before `init`.
+/// `0xd4110000`, no PLIC), QEMU `xiangshan-kunminghu` (RV64, ACLINT `0x38000000`,
+/// serial `0x310b0000`, no PLIC) and QEMU `shakti_c` (RV64, RAM `0x80000000`, ACLINT
+/// `0x02000000` at 10 MHz, PLIC `0x0c000000`, Shakti UART `0x00011300`) select their
+/// machine before `init`.
 @derive(Eq, Copy)
-pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle, Spike, Opentitan, K230, MilkvDuo, RiscvServerRef, TtAtlantis, XiangshanKunminghu }
+pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle, Spike, Opentitan, K230, MilkvDuo, RiscvServerRef, TtAtlantis, XiangshanKunminghu, ShaktiC }
 
 priv fn port_machine_addr() -> u64 {
     // RV32 keeps the word at port_block+5752; RV64 uses the final 4 bytes of the 16384-byte
@@ -95,8 +97,8 @@ priv fn port_machine_addr() -> u64 {
 
 /// Selects the machine before `purebloodedrtos.init`. Machines not implemented on the current
 /// word width fail closed: `.SifiveU`, `.MicrochipIcicle`, `.Spike`, `.K230`, `.MilkvDuo`,
-/// `.RiscvServerRef`, `.TtAtlantis` and `.XiangshanKunminghu` on RV32, `.SifiveE` and
-/// `.Opentitan` on RV64. `.Esp32C6` is ignored on RV64 (which defaults to QEMU `virt`).
+/// `.RiscvServerRef`, `.TtAtlantis`, `.XiangshanKunminghu` and `.ShaktiC` on RV32, `.SifiveE`
+/// and `.Opentitan` on RV64. `.Esp32C6` is ignored on RV64 (which defaults to QEMU `virt`).
 pub fn select_machine(machine: Machine) {
     if (machine is Machine.SifiveU && !port_wide())
         || (machine is Machine.MicrochipIcicle && !port_wide())
@@ -106,6 +108,7 @@ pub fn select_machine(machine: Machine) {
         || (machine is Machine.RiscvServerRef && !port_wide())
         || (machine is Machine.TtAtlantis && !port_wide())
         || (machine is Machine.XiangshanKunminghu && !port_wide())
+        || (machine is Machine.ShaktiC && !port_wide())
         || (machine is Machine.SifiveE && port_wide())
         || (machine is Machine.Opentitan && port_wide()) {
         // The RV32 dispatcher distinguishes 0 (ESP32-C6) and QEMU CLINT/PLIC machines (1 virt,
@@ -126,6 +129,7 @@ pub fn select_machine(machine: Machine) {
         Machine.RiscvServerRef => 9u32,
         Machine.TtAtlantis => 10u32,
         Machine.XiangshanKunminghu => 11u32,
+        Machine.ShaktiC => 12u32,
     }
     std.rt.cell_store_at<u32>(port_machine_addr(), v)
 }
@@ -144,6 +148,7 @@ pub fn current_machine() -> Machine {
     else if v == 9u32 { Machine.RiscvServerRef }
     else if v == 10u32 { Machine.TtAtlantis }
     else if v == 11u32 { Machine.XiangshanKunminghu }
+    else if v == 12u32 { Machine.ShaktiC }
     else if v == 1u32 || port_wide() { Machine.QemuVirt }
     else { Machine.Esp32C6 }
 }
