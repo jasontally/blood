@@ -61,8 +61,9 @@ address-ordered coalescing free list.
   C906; 64 MiB RAM at `0x80000000`, PLIC `0x70000000` with UART0 source 44, ACLINT
   `0x74000000` at 10 MHz, DesignWare UART0 `0x04140000` stride 4); boot its ELF with
   `-bios none -kernel` using a linker script with 64 MiB RAM
-  (`PureBloodedRTOS/apps/QemuMilkvDuoProbe/milkv_duo.ld`). QEMU's `microchip-icicle-kit` starts all harts at the kernel entry; `_start` parks hart 1 while hart 0 (the E51 management core, RV64IMAC) runs
-  the program, so use `riscv64imac`. Its MMUART0 at `0x20000000` is a 16550 with 4-byte
+  (`PureBloodedRTOS/apps/QemuMilkvDuoProbe/milkv_duo.ld`). QEMU's `microchip-icicle-kit`
+  starts all harts at the kernel entry; `_start` parks hart 1 while hart 0 (the E51
+  management core, RV64IMAC) runs the program, so use `riscv64imac`. Its MMUART0 at `0x20000000` is a 16550 with 4-byte
   register stride (LSR at `+0x14`, IER at `+0x4`) on PLIC source 90. QEMU `spike` has CLINT
   at `0x02000000` but no PLIC or MMIO UART; console and exit use the HTIF device. The RISC-V
   ELF emits weak 8-byte `tohost`/`fromhost` globals in a `.tohost` section for QEMU's HTIF
