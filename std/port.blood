@@ -930,6 +930,10 @@ pub fn tick_timer_stop(core: u32) {
 pub fn send_crosscore_yield(core: u32) -> bool {
     if core >= 2u32 { return false }
     if port_wide() {
+        // tt-atlantis and riscv-server-ref have no ACLINT MSIP/swi device; fail closed
+        // instead of writing the wrong MMIO address.
+        let machine = current_machine()
+        if machine is Machine.TtAtlantis || machine is Machine.RiscvServerRef { return false }
         let slot = port_block_addr() + PORT64_CROSSCORE_BASE + core.to_u64() * 16u64
         if std.rt.cell_load_at<u32>(slot + 8u64) == 0u32 { return false }
         // CLINT/ACLINT MSIP for hart `core` raises that hart's software interrupt.
