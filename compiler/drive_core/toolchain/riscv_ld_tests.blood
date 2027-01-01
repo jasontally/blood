@@ -20,6 +20,8 @@ test "RISCV32_DEFAULT_LINKER_SCRIPT defines the bare-metal startup, TLS, and hea
     assert RISCV32_DEFAULT_LINKER_SCRIPT.contains("__bss_end")
     assert RISCV32_DEFAULT_LINKER_SCRIPT.contains("__blood_heap_start")
     assert RISCV32_DEFAULT_LINKER_SCRIPT.contains("__blood_heap_end")
+    assert RISCV32_DEFAULT_LINKER_SCRIPT.contains(".tohost")
+    assert RISCV32_DEFAULT_LINKER_SCRIPT.contains("KEEP(*(.tohost))")
 }
 
 test "riscv linker script flag detection matches the shared bare-metal helper" {
