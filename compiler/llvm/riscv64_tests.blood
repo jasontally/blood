@@ -161,6 +161,8 @@ test "emit_riscv64_rt_ir emits imac, imafdc, and imafdcv runtimes with 64-bit fr
     assert imac.contains("@tohost = weak global i64 0, section \".tohost\", align 8")
     assert imac.contains("@fromhost = weak global i64 0, section \".tohost\", align 8")
     assert imac.contains("ptr @tohost, ptr @fromhost")
+    assert imac.contains("icmp eq i32 %mach, 7")
+    assert imac.contains("select i1 %isk230")
     assert imac.contains("define weak hidden i64 @__blood_riscv_context_prepare(i64")
     assert imac.contains("define weak hidden double @__adddf3")
     assert !imac.contains("fsd f0, 256(sp)")

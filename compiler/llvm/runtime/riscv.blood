@@ -15,6 +15,10 @@ priv const RISCV_PLIC_CLAIM0: u64 = 0x0c20_0004u64;
 /// context-base 0x200000, context-stride 8, UART0 TX watermark source 1).
 priv const RISCV_OPENTITAN_TIMER: u64 = 0x4010_0000u64;
 priv const RISCV_OPENTITAN_PLIC_CLAIM0: u64 = 0x4820_0004u64;
+/// QEMU k230 (Kendryte C908): ACLINT at 0xF04000000 (mtimecmp +0x4000, mtime +0xBFF8)
+/// and PLIC at 0xF00000000 (context-0 claim 0xF00200004).
+priv const RISCV_K230_CLINT: u64 = 0xF040_00000u64;
+priv const RISCV_K230_PLIC_CLAIM0: u64 = 0xF002_00004u64;
 
 /// Default weak bare-metal exit hook: halts the core in a `wfi` loop. Board HALs, RTOS shims,
 /// or emulator harnesses (for example the QEMU SiFive test finisher) may define a strong

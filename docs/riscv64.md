@@ -51,8 +51,13 @@ address-ordered coalescing free list.
   `mhartid`. `std.port.select_machine(.SifiveU)` selects the QEMU `sifive_u` machine and
   `.MicrochipIcicle` selects QEMU `microchip-icicle-kit` (same CLINT/PLIC addresses, 1 MHz
   CLINT timebase instead of 10 MHz; default/`.QemuVirt` is 10 MHz). `.Spike` selects QEMU
-  `spike` (10 MHz CLINT, HTIF console, no PLIC). `.MicrochipIcicle` and `.Spike` on
-  RV32 and `.SifiveE` on RV64 fail closed. QEMU's `microchip-icicle-kit` starts all harts at
+  `spike` (10 MHz CLINT, HTIF console, no PLIC), and `.K230` selects QEMU `k230` (ACLINT
+  at `0xF04000000`, PLIC at `0xF00000000`, UART0 `0x91400000` on PLIC source 16, 10 MHz
+  ACLINT timebase). `.MicrochipIcicle`, `.Spike` and `.K230` on RV32 and `.SifiveE` on
+  RV64 fail closed. QEMU `k230`'s boot ROM jumps to `0x08000000`; pass the RTOS ELF as
+  `-bios` (linked at `0x08000000` by `PureBloodedRTOS/apps/QemuK230Probe/k230.ld`) to start
+  directly in M-mode without OpenSBI or a DTB. Its ns16550 UART0 is at `0x91400000` with
+  4-byte register stride and PLIC source 16. QEMU's `microchip-icicle-kit` starts all harts at
   the kernel entry; `_start` parks hart 1 while hart 0 (the E51 management core, RV64IMAC) runs
   the program, so use `riscv64imac`. Its MMUART0 at `0x20000000` is a 16550 with 4-byte
   register stride (LSR at `+0x14`, IER at `+0x4`) on PLIC source 90. QEMU `spike` has CLINT

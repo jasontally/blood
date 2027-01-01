@@ -76,11 +76,12 @@ priv fn port_rv32_virt() -> bool {
 /// `select_machine` is never called; QEMU `virt` (CLINT 10 MHz), QEMU `sifive_u`
 /// (RV64, CLINT 1 MHz), QEMU `sifive_e` (RV32, CLINT 32.768 kHz), QEMU
 /// `microchip-icicle-kit` (RV64, CLINT 1 MHz, MMUART0 at `0x20000000` on PLIC source 90)
-/// QEMU `spike` (RV64, CLINT 10 MHz, HTIF console, no PLIC) and QEMU `opentitan`
-/// (RV32, ibex-timer 10 kHz, ibex-uart at `0x40000000`, PLIC at `0x48000000`) select their
-/// machine before `init`.
+/// QEMU `spike` (RV64, CLINT 10 MHz, HTIF console, no PLIC), QEMU `opentitan`
+/// (RV32, ibex-timer 10 kHz, ibex-uart at `0x40000000`, PLIC at `0x48000000`) and QEMU
+/// `k230` (RV64, ACLINT at `0xF04000000`, PLIC at `0xF00000000`, UART0 `0x91400000`) select
+/// their machine before `init`.
 @derive(Eq, Copy)
-pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle, Spike, Opentitan }
+pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle, Spike, Opentitan, K230 }
 
 priv fn port_machine_addr() -> u64 {
     // RV32 keeps the word at port_block+5752; RV64 uses the final 4 bytes of the 16384-byte
@@ -89,12 +90,14 @@ priv fn port_machine_addr() -> u64 {
 }
 
 /// Selects the machine before `purebloodedrtos.init`. Machines not implemented on the current
-/// word width fail closed: `.SifiveU`, `.MicrochipIcicle` and `.Spike` on RV32, `.SifiveE` and
-/// `.Opentitan` on RV64. `.Esp32C6` is ignored on RV64 (which defaults to QEMU `virt`).
+/// word width fail closed: `.SifiveU`, `.MicrochipIcicle`, `.Spike` and `.K230` on RV32,
+/// `.SifiveE` and `.Opentitan` on RV64. `.Esp32C6` is ignored on RV64 (which defaults to QEMU
+/// `virt`).
 pub fn select_machine(machine: Machine) {
     if (machine is Machine.SifiveU && !port_wide())
         || (machine is Machine.MicrochipIcicle && !port_wide())
         || (machine is Machine.Spike && !port_wide())
+        || (machine is Machine.K230 && !port_wide())
         || (machine is Machine.SifiveE && port_wide())
         || (machine is Machine.Opentitan && port_wide()) {
         // The RV32 dispatcher distinguishes 0 (ESP32-C6) and QEMU CLINT/PLIC machines (1 virt,
@@ -110,6 +113,7 @@ pub fn select_machine(machine: Machine) {
         Machine.MicrochipIcicle => 4u32,
         Machine.Spike => 5u32,
         Machine.Opentitan => 6u32,
+        Machine.K230 => 7u32,
     }
     std.rt.cell_store_at<u32>(port_machine_addr(), v)
 }
@@ -123,6 +127,7 @@ pub fn current_machine() -> Machine {
     else if v == 4u32 { Machine.MicrochipIcicle }
     else if v == 5u32 { Machine.Spike }
     else if v == 6u32 { Machine.Opentitan }
+    else if v == 7u32 { Machine.K230 }
     else if v == 1u32 || port_wide() { Machine.QemuVirt }
     else { Machine.Esp32C6 }
 }
@@ -134,7 +139,10 @@ pub fn current_machine() -> Machine {
 /// `opentitan` at 0x48000000. The source priority is global; the threshold is per M-mode
 /// context (`2*core`) and is enabled to 0 only by `irq_enable`.
 priv fn port_plic_base() -> u64 {
-    if current_machine() is Machine.Opentitan { 0x4800_0000u64 } else { 0x0c00_0000u64 }
+    let machine = current_machine()
+    if machine is Machine.Opentitan { 0x4800_0000u64 }
+    else if machine is Machine.K230 { 0xF000_00000u64 }
+    else { 0x0c00_0000u64 }
 }
 
 priv fn port_plic_enable_stride() -> u64 {
@@ -175,6 +183,13 @@ priv fn port_plic_disable(core: u32, source: u32) {
     port_plic_set_enable(core, source, false)
 }
 
+/// CLINT/ACLINT base: QEMU virt/sifive_u/sifive_e/microchip-spike use 0x02000000; K230's
+/// ACLINT sits at 0xF04000000 with the same relative mtimecmp (+0x4000), mtime (+0xBFF8),
+/// and MSIP (+0) offsets.
+priv fn port_clint_base() -> u64 {
+    if current_machine() is Machine.K230 { 0xF040_00000u64 } else { 0x0200_0000u64 }
+}
+
 /// Arms the CLINT machine timer for `core` at `hz` (10 MHz on QEMU `virt`, 1 MHz on
 /// `sifive_u` and `microchip-icicle-kit`, 32.768 kHz on `sifive_e`) and enables mie.MTIE.
 /// Returns the period in ticks, or None when the period does not fit. `sifive_e`'s timebase
@@ -188,14 +203,15 @@ priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
     else { 10_000_000u64 }
     let period64 = timebase / hz.to_u64()
     if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return Option.None }
-    let now = port_mmio_read64(0x0200_BFF8u64)
-    port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, now + period64)
+    let clint = port_clint_base()
+    let now = port_mmio_read64(clint + 0xBFF8u64)
+    port_mmio_write64(clint + 0x4000u64 + core.to_u64() * 8u64, now + period64)
     std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 128u32)
     Option.Some(period64)
 }
 
 priv fn port_virt_tick_disarm(core: u32) {
-    port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, 0xFFFF_FFFF_FFFF_FFFFu64)
+    port_mmio_write64(port_clint_base() + 0x4000u64 + core.to_u64() * 8u64, 0xFFFF_FFFF_FFFF_FFFFu64)
     // mie.MTIE is hart-local: only clear it when stopping the calling hart's own timer.
     if core == std.target.core_id() {
         std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
@@ -871,8 +887,8 @@ pub fn send_crosscore_yield(core: u32) -> bool {
     if port_wide() {
         let slot = port_block_addr() + PORT64_CROSSCORE_BASE + core.to_u64() * 16u64
         if std.rt.cell_load_at<u32>(slot + 8u64) == 0u32 { return false }
-        // CLINT MSIP for hart `core` (0x02000000 + 4*hart) raises that hart's software interrupt.
-        std.hw.mmio_write32(0x0200_0000u64 + core.to_u64() * 4u64, 1u32)
+        // CLINT/ACLINT MSIP for hart `core` raises that hart's software interrupt.
+        std.hw.mmio_write32(port_clint_base() + core.to_u64() * 4u64, 1u32)
         std.port.fence()
         return true
     }
