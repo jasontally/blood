@@ -233,7 +233,7 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     // and halt if it returns. Up to 8 harts.
     out.push("@__blood_riscv_secondary_code = internal global i64 0, align 8\n")
     out.push("@__blood_riscv_secondary_stacks = internal global [131072 x i8] zeroinitializer, align 16\n")
-    out.push("define weak hidden i32 @__blood_riscv_start_core1(i32 %code32) #0 {\nentry:\n  %zeroc = icmp eq i32 %code32, 0\n  br i1 %zeroc, label %fail, label %go\nfail:\n  ret i32 0\ngo:\n  %code = zext i32 %code32 to i64\n  store volatile i64 %code, ptr @__blood_riscv_secondary_code, align 8\n  call void asm sideeffect \"fence iorw, iorw\", \"~{memory}\"()\n  br label %wake\nwake:\n  %h = phi i64 [ 1, %go ], [ %hn, %wake ]\n  %msip = shl i64 %h, 2\n  %mp = add i64 %msip, 33554432\n  %mptr = inttoptr i64 %mp to ptr\n  store volatile i32 1, ptr %mptr, align 4\n  %hn = add i64 %h, 1\n  %more = icmp ult i64 %hn, 8\n  br i1 %more, label %wake, label %done\ndone:\n  ret i32 1\n}\n\n")
+    out.push("define weak hidden i32 @__blood_riscv_start_core1(i32 %code32) #0 {\nentry:\n  %zeroc = icmp eq i32 %code32, 0\n  br i1 %zeroc, label %fail, label %chk_once\nchk_once:\n  %already = load volatile i64, ptr @__blood_riscv_secondary_code, align 8\n  %is_set = icmp ne i64 %already, 0\n  br i1 %is_set, label %fail, label %go\nfail:\n  ret i32 0\ngo:\n  %code = zext i32 %code32 to i64\n  store volatile i64 %code, ptr @__blood_riscv_secondary_code, align 8\n  call void asm sideeffect \"fence iorw, iorw\", \"~{memory}\"()\n  ; Wake hart 1 (CLINT MSIP at 0x02000000 + 4*1). The PureBloodedRTOS port uses two cores.\n  %mptr = inttoptr i64 33554436 to ptr\n  store volatile i32 1, ptr %mptr, align 4\n  ret i32 1\n}\n\n")
 
     out.push("define weak hidden i64 @__blood_riscv_port_root_addr() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_port_block to i64\n  ret i64 %p\n}\n\n")
     out.push("define weak hidden void @__blood_riscv_task_trampoline(i64 %slot) #0 {\nentry:\n  %slotp = inttoptr i64 %slot to ptr\n  %codep = getelementptr inbounds i8, ptr %slotp, i64 24\n  %code64 = load i64, ptr %codep, align 8\n  %argp = getelementptr inbounds i8, ptr %slotp, i64 32\n  %arg64 = load i64, ptr %argp, align 8\n  %arg32 = trunc i64 %arg64 to i32\n  %fn = inttoptr i64 %code64 to ptr\n  call fastcc void %fn(i32 %arg32, ptr null)\n  call void @__blood_riscv_halt()\n  unreachable\n}\n\n")
@@ -421,6 +421,7 @@ priv fn push_riscv64_start(mut out: str, units: Rv64Units) {
     out.push("  la t1, __blood_riscv_secondary_code\\0A")
     out.push("  ld t2, 0(t1)\\0A")
     out.push("  beqz t2, 11b\\0A")
+    out.push("  li t1, 8\\0A")
     out.push("  csrc mie, t1\\0A")
     out.push("  csrr t0, mhartid\\0A")
     out.push("  slli t1, t0, 2\\0A")

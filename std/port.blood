@@ -75,11 +75,13 @@ priv fn port_mmio_read64(addr: u64) -> u64 {
     else { (hi2.to_u64() << 32u32) | std.hw.mmio_read32(addr).to_u64() }
 }
 
-/// Writes a little-endian 64-bit MMIO register as two 32-bit volatile access, high word first.
-/// Used for CLINT `mtimecmp`, which supports 4-byte accesses on QEMU `virt`.
+/// Writes a little-endian 64-bit MMIO register as two 32-bit volatile accesses. For CLINT
+/// `mtimecmp` (the current user) the high word is first raised to all ones, then the low word is
+/// written, then the final high word, so the comparator never sees a transient early deadline.
 priv fn port_mmio_write64(addr: u64, value: u64) {
-    std.hw.mmio_write32(addr + 4u64, (value >> 32u32).to_u32())
+    std.hw.mmio_write32(addr + 4u64, 0xFFFF_FFFFu32)
     std.hw.mmio_write32(addr, (value & 0xFFFF_FFFFu64).to_u32())
+    std.hw.mmio_write32(addr + 4u64, (value >> 32u32).to_u32())
 }
 
 // ---------------------------------------------------------------- critical sections
@@ -538,7 +540,7 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
         // RV64 QEMU virt: per-hart CLINT machine timer. mtime at 0x0200BFF8 is shared and
         // mtimecmp for hart N is at 0x02004000 + 8*N, all on the 10 MHz timebase. The dispatcher
         // calls the handler stored in that hart's tick slot on machine timer interrupt (mcause 7).
-        if core >= 8u32 || core != std.target.core_id() { return false }
+        if core >= 2u32 || core != std.target.core_id() { return false }
         let period64 = 10_000_000u64 / hz.to_u64()
         if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return false }
         let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
@@ -615,7 +617,6 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
 pub fn tick_timer_stop(core: u32) {
     if core >= 2u32 { return }
     if std.target.special_read(.PortMode) == 2u32 {
-        if core >= 8u32 { return }
         let saved = std.port.interrupt_save()
         defer { std.port.interrupt_restore(saved) }
         let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
