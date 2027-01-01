@@ -81,8 +81,15 @@ priv fn port_machine_addr() -> u64 {
     port_block_addr() + if port_wide() { 12640u64 } else { 5752u64 }
 }
 
-/// Selects the machine before `purebloodedrtos.init`.
+/// Selects the machine before `purebloodedrtos.init`. On RV32, `.SifiveU` is not implemented
+/// by the RV32 runtime and fails closed; `.Esp32C6` is ignored on RV64 (which defaults to
+/// QEMU `virt`).
 pub fn select_machine(machine: Machine) {
+    if machine is Machine.SifiveU && !port_wide() {
+        // The RV32 dispatcher only distinguishes 0 (ESP32-C6) and 1 (QEMU virt); fail closed
+        // instead of writing 2, which it would treat as C6.
+        assert false
+    }
     let v: u32 = match machine {
         Machine.Esp32C6 => 0u32,
         Machine.QemuVirt => 1u32,
@@ -91,7 +98,8 @@ pub fn select_machine(machine: Machine) {
     std.rt.cell_store_at<u32>(port_machine_addr(), v)
 }
 
-/// Returns the selected machine; RV64 defaults to QEMU `virt` when never selected.
+/// Returns the selected machine; RV64 defaults to QEMU `virt` when never selected (and maps
+/// `.Esp32C6`'s code 0 to `QemuVirt`, since ESP32-C6 is RV32-only).
 pub fn current_machine() -> Machine {
     let v = std.rt.cell_load_at<u32>(port_machine_addr())
     if v == 2u32 { Machine.SifiveU }
