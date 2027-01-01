@@ -780,7 +780,12 @@ priv fn emit_riscv_target_op(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32
             emit_ir1(mut out, fe, "  ~0 = add i8 0, 0\n", 0, d)
         }
         TargetOpKind.StartCore1 => {
-            emit_ir1(mut out, fe, "  ~0 = add i32 0, 0\n", 0, d)
+            if wide {
+                fe.traps.sites.push(decl_row("@__blood_riscv_start_core1", "declare i32 @__blood_riscv_start_core1(i32) nounwind"))
+                out.push("  "); out.push(d); out.push(" = call i32 @__blood_riscv_start_core1(i32 "); out.push(reg_ssa(fe, args[0])); out.push(")\n")
+            } else {
+                emit_ir1(mut out, fe, "  ~0 = add i32 0, 0\n", 0, d)
+            }
         }
     }
 }

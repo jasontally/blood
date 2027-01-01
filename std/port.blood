@@ -51,10 +51,11 @@ priv const PORT_TICK_CORE_STRIDE: u64 = 16u64;
 priv const PORT64_CTX_BASE: u64 = 1024u64;
 priv const PORT64_CTX_STRIDE: u64 = 64u64;
 priv const PORT64_CURRENT_BASE: u64 = 8192u64;
-priv const PORT64_DEFERRED_BASE: u64 = 8200u64;
-priv const PORT64_ISR_BASE: u64 = 8208u64;
-priv const PORT64_TICK_BASE: u64 = 8224u64;
-priv const PORT64_IRQ_BASE: u64 = 8320u64;
+priv const PORT64_DEFERRED_BASE: u64 = 8224u64;
+priv const PORT64_ISR_BASE: u64 = 8256u64;
+priv const PORT64_TICK_BASE: u64 = 8288u64;
+priv const PORT64_CROSSCORE_BASE: u64 = 8416u64;
+priv const PORT64_IRQ_BASE: u64 = 8544u64;
 priv const PORT64_IRQ_CORE_STRIDE: u64 = 512u64;
 
 /// True on the RV64 QEMU `virt` port (`PortMode == 2`), whose contexts use 64-byte slots with
@@ -470,8 +471,14 @@ pub fn irq_enable(source: u32) {
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
     if port_wide() {
-        let word = 0x0c00_2000u64 + (source / 32u32).to_u64() * 4u64
+        let core = std.target.core_id()
+        let ctx = core.to_u64() * 2u64
+        let word = 0x0c00_2000u64 + ctx * 0x80u64 + (source / 32u32).to_u64() * 4u64
         std.hw.mmio_write32(word, std.hw.mmio_read32(word) | (1u32 << (source % 32u32).to_u8().to_u32()))
+        // Enable PLIC delivery for this hart's M-mode context: threshold 0, and mie.MEIE
+        // (bit 11) so machine external interrupts reach the trap vector.
+        std.hw.mmio_write32(0x0c20_0000u64 + ctx * 0x1000u64, 0u32)
+        std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 2048u32)
         return
     }
     let mask = 1u32 << source.to_u8().to_u32()
@@ -484,7 +491,9 @@ pub fn irq_disable(source: u32) {
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
     if port_wide() {
-        let word = 0x0c00_2000u64 + (source / 32u32).to_u64() * 4u64
+        let core = std.target.core_id()
+        let ctx = core.to_u64() * 2u64
+        let word = 0x0c00_2000u64 + ctx * 0x80u64 + (source / 32u32).to_u64() * 4u64
         std.hw.mmio_write32(word, std.hw.mmio_read32(word) & ~(1u32 << (source % 32u32).to_u8().to_u32()))
         return
     }
@@ -526,10 +535,10 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
     if core >= 2u32 || hz == 0u32 { return false }
     if core != std.target.core_id() { return false }
     if std.target.special_read(.PortMode) == 2u32 {
-        // RV64 QEMU virt single core: CLINT machine timer. mtime at 0x0200BFF8 and mtimecmp
-        // hart 0 at 0x02004000 run at the 10 MHz timebase. The dispatcher calls the handler
-        // stored in the wide tick slot on machine timer interrupt (mcause 7).
-        if core != 0u32 { return false }
+        // RV64 QEMU virt: per-hart CLINT machine timer. mtime at 0x0200BFF8 is shared and
+        // mtimecmp for hart N is at 0x02004000 + 8*N, all on the 10 MHz timebase. The dispatcher
+        // calls the handler stored in that hart's tick slot on machine timer interrupt (mcause 7).
+        if core >= 8u32 || core != std.target.core_id() { return false }
         let period64 = 10_000_000u64 / hz.to_u64()
         if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return false }
         let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
@@ -538,7 +547,7 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
         std.rt.cell_store_at<u64>(tslot + 0u64, port_nullary_addr(handler))
         std.rt.cell_store_at<u64>(tslot + 8u64, period64)
         let now = port_mmio_read64(0x0200_BFF8u64)
-        port_mmio_write64(0x0200_4000u64, now + period64)
+        port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, now + period64)
         // Enable machine timer interrupt (mie.MTIE, bit 7). Global mstatus.MIE is restored by
         // the caller when it leaves the critical section.
         std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 128u32)
@@ -606,13 +615,13 @@ pub fn tick_timer_start(core: u32, hz: u32, handler: fn() -> ()) -> bool {
 pub fn tick_timer_stop(core: u32) {
     if core >= 2u32 { return }
     if std.target.special_read(.PortMode) == 2u32 {
-        if core != 0u32 { return }
+        if core >= 8u32 { return }
         let saved = std.port.interrupt_save()
         defer { std.port.interrupt_restore(saved) }
         let tslot = port_block_addr() + PORT64_TICK_BASE + core.to_u64() * 16u64
         std.rt.cell_store_at<u64>(tslot + 0u64, 0u64)
         std.rt.cell_store_at<u64>(tslot + 8u64, 0u64)
-        port_mmio_write64(0x0200_4000u64, 0xFFFF_FFFF_FFFF_FFFFu64)
+        port_mmio_write64(0x0200_4000u64 + core.to_u64() * 8u64, 0xFFFF_FFFF_FFFF_FFFFu64)
         std.target.special_write(.Intenable, std.target.special_read(.Intenable) & ~128u32)
         return
     }
@@ -650,7 +659,14 @@ pub fn tick_timer_stop(core: u32) {
 /// Returns false for an invalid core or when no cross-core handler is registered on that core.
 pub fn send_crosscore_yield(core: u32) -> bool {
     if core >= 2u32 { return false }
-    if port_wide() { return false }
+    if port_wide() {
+        let slot = port_block_addr() + PORT64_CROSSCORE_BASE + core.to_u64() * 16u64
+        if std.rt.cell_load_at<u32>(slot + 8u64) == 0u32 { return false }
+        // CLINT MSIP for hart `core` (0x02000000 + 4*hart) raises that hart's software interrupt.
+        std.hw.mmio_write32(0x0200_0000u64 + core.to_u64() * 4u64, 1u32)
+        std.port.fence()
+        return true
+    }
     let slot = port_block_addr() + PORT_TICK_BASE + 32u64 + core.to_u64() * 16u64
     if std.rt.cell_load_at<u32>(slot + 4u64) == 0u32 { return false }
     std.hw.mmio_write32(PORT_FROM_CPU0_REG + core.to_u64() * 4u64, 1u32)
@@ -664,7 +680,17 @@ pub fn send_crosscore_yield(core: u32) -> bool {
 pub fn register_crosscore_handler(handler: fn() -> ()) {
     let core = std.target.core_id()
     if core >= 2u32 { return }
-    if port_wide() { return }
+    if port_wide() {
+        let slot = port_block_addr() + PORT64_CROSSCORE_BASE + core.to_u64() * 16u64
+        let saved = std.port.interrupt_save()
+        defer { std.port.interrupt_restore(saved) }
+        std.rt.cell_store_at<u64>(slot + 0u64, port_nullary_addr(handler))
+        std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
+        // Enable machine software interrupt (mie.MSIE, bit 3) for CLINT MSIP yields.
+        std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 8u32)
+        std.port.fence()
+        return
+    }
     let slot = port_block_addr() + PORT_TICK_BASE + 32u64 + core.to_u64() * 16u64
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
@@ -688,6 +714,5 @@ pub fn register_crosscore_handler(handler: fn() -> ()) {
 /// switch to a task); a returning entry has no valid return path.
 pub fn start_core1(entry: fn() -> ()) -> bool {
     if std.target.core_id() != 0u32 { return false }
-    if port_wide() { return false }
     std.target.start_core1(entry)
 }

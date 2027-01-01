@@ -53,11 +53,19 @@ address-ordered coalescing free list.
 - A vector task's `v0`-`v31` are saved below the GPR frame in a `vlenb`-sized area together with
   `vtype`, `vl`, and `vcsr`, and restored before the GPRs, so preemptive switches preserve any
   vector register length at run time.
-- The 16384-byte port block keeps roots at 0, 64-byte context slots at 1024, current/deferred/ISR
-  words at 8192/8200/8208, 16-byte tick slots at 8224 (handler, period), and 32-source IRQ slots
-  at 8320. The tick is the CLINT machine timer (`mtimecmp` at `0x02004000`, 10 MHz timebase);
-  timer interrupts re-arm the next tick and call the port handler at `mcause` 7. External
-  interrupts use the QEMU `virt` PLIC at `0x0c000000` (context 0 enable at `0x0c002000`).
+- The 16384-byte port block supports up to 8 harts: roots at 0, 64-byte context slots at 1024,
+  4-byte/hart current/deferred/ISR words at 8192/8224/8256, 16-byte/hart tick slots at 8288
+  (handler, period), 16-byte/hart cross-core slots at 8416 (handler, flag), and 512-byte/hart
+  IRQ slots at 8544 (32 sources x 16 bytes: handler, flag, priority). Harts read `mhartid`;
+  `_start` parks harts 1..7 in `wfi` until `std.target.start_core1(entry)` sets the shared
+  entry and writes each CLINT MSIP, then runs the entry on a private 16 KiB stack.
+- Each hart has its own CLINT `mtimecmp` at `0x02004000 + 8*hart` (10 MHz timebase); timer
+  interrupts re-arm the next tick and call that hart's handler at `mcause` 7. Cross-core yields
+  write CLINT MSIP at `0x02000000 + 4*hart` and dispatch the registered handler at `mcause` 3.
+  External interrupts use the QEMU `virt` PLIC per hart: M-mode context `2*hart`, priority at
+  `0x0c000000`, enable at `0x0c002000 + 0x80*context`, threshold/claim at
+  `0x0c200000 + 0x1000*context` (+0 threshold, +4 claim/complete); `irq_enable` also sets
+  `mie.MEIE`.
 
 ## C ABI
 
