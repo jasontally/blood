@@ -78,10 +78,11 @@ priv fn port_rv32_virt() -> bool {
 /// `microchip-icicle-kit` (RV64, CLINT 1 MHz, MMUART0 at `0x20000000` on PLIC source 90)
 /// QEMU `spike` (RV64, CLINT 10 MHz, HTIF console, no PLIC), QEMU `opentitan`
 /// (RV32, ibex-timer 10 kHz, ibex-uart at `0x40000000`, PLIC at `0x48000000`) and QEMU
-/// `k230` (RV64, ACLINT at `0xF04000000`, PLIC at `0xF00000000`, UART0 `0x91400000`) select
-/// their machine before `init`.
+/// `k230` (RV64, ACLINT `0xF04000000`, PLIC `0xF00000000`, UART0 `0x91400000`) and QEMU
+/// `milkv-duo` (RV64, ACLINT `0x74000000`, PLIC `0x70000000`, DesignWare UART0 `0x04140000`)
+/// select their machine before `init`.
 @derive(Eq, Copy)
-pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle, Spike, Opentitan, K230 }
+pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle, Spike, Opentitan, K230, MilkvDuo }
 
 priv fn port_machine_addr() -> u64 {
     // RV32 keeps the word at port_block+5752; RV64 uses the final 4 bytes of the 16384-byte
@@ -90,14 +91,15 @@ priv fn port_machine_addr() -> u64 {
 }
 
 /// Selects the machine before `purebloodedrtos.init`. Machines not implemented on the current
-/// word width fail closed: `.SifiveU`, `.MicrochipIcicle`, `.Spike` and `.K230` on RV32,
-/// `.SifiveE` and `.Opentitan` on RV64. `.Esp32C6` is ignored on RV64 (which defaults to QEMU
-/// `virt`).
+/// word width fail closed: `.SifiveU`, `.MicrochipIcicle`, `.Spike`, `.K230` and `.MilkvDuo`
+/// on RV32, `.SifiveE` and `.Opentitan` on RV64. `.Esp32C6` is ignored on RV64 (which
+/// defaults to QEMU `virt`).
 pub fn select_machine(machine: Machine) {
     if (machine is Machine.SifiveU && !port_wide())
         || (machine is Machine.MicrochipIcicle && !port_wide())
         || (machine is Machine.Spike && !port_wide())
         || (machine is Machine.K230 && !port_wide())
+        || (machine is Machine.MilkvDuo && !port_wide())
         || (machine is Machine.SifiveE && port_wide())
         || (machine is Machine.Opentitan && port_wide()) {
         // The RV32 dispatcher distinguishes 0 (ESP32-C6) and QEMU CLINT/PLIC machines (1 virt,
@@ -114,6 +116,7 @@ pub fn select_machine(machine: Machine) {
         Machine.Spike => 5u32,
         Machine.Opentitan => 6u32,
         Machine.K230 => 7u32,
+        Machine.MilkvDuo => 8u32,
     }
     std.rt.cell_store_at<u32>(port_machine_addr(), v)
 }
@@ -128,6 +131,7 @@ pub fn current_machine() -> Machine {
     else if v == 5u32 { Machine.Spike }
     else if v == 6u32 { Machine.Opentitan }
     else if v == 7u32 { Machine.K230 }
+    else if v == 8u32 { Machine.MilkvDuo }
     else if v == 1u32 || port_wide() { Machine.QemuVirt }
     else { Machine.Esp32C6 }
 }
@@ -142,6 +146,7 @@ priv fn port_plic_base() -> u64 {
     let machine = current_machine()
     if machine is Machine.Opentitan { 0x4800_0000u64 }
     else if machine is Machine.K230 { 0xF000_00000u64 }
+    else if machine is Machine.MilkvDuo { 0x7000_0000u64 }
     else { 0x0c00_0000u64 }
 }
 
@@ -183,11 +188,14 @@ priv fn port_plic_disable(core: u32, source: u32) {
     port_plic_set_enable(core, source, false)
 }
 
-/// CLINT/ACLINT base: QEMU virt/sifive_u/sifive_e/microchip-spike use 0x02000000; K230's
-/// ACLINT sits at 0xF04000000 with the same relative mtimecmp (+0x4000), mtime (+0xBFF8),
-/// and MSIP (+0) offsets.
+/// CLINT/ACLINT base: QEMU virt/sifive_u/sifive_e/microchip-icicle-kit/spike use 0x02000000;
+/// K230's ACLINT sits at 0xF04000000 and milkv-duo's at 0x74000000, both with the same
+/// relative mtimecmp (+0x4000), mtime (+0xBFF8), and MSIP (+0) offsets.
 priv fn port_clint_base() -> u64 {
-    if current_machine() is Machine.K230 { 0xF040_00000u64 } else { 0x0200_0000u64 }
+    let machine = current_machine()
+    if machine is Machine.K230 { 0xF040_00000u64 }
+    else if machine is Machine.MilkvDuo { 0x7400_0000u64 }
+    else { 0x0200_0000u64 }
 }
 
 /// Arms the CLINT machine timer for `core` at `hz` (10 MHz on QEMU `virt`, 1 MHz on
