@@ -50,11 +50,15 @@ address-ordered coalescing free list.
 - `PortMode` reads `2`. `irq_save`/`irq_restore` mask `mstatus.MIE`; `core_id` reads
   `mhartid`. `std.port.select_machine(.SifiveU)` selects the QEMU `sifive_u` machine and
   `.MicrochipIcicle` selects QEMU `microchip-icicle-kit` (same CLINT/PLIC addresses, 1 MHz
-  CLINT timebase instead of 10 MHz; default/`.QemuVirt` is 10 MHz). `.MicrochipIcicle` on
+  CLINT timebase instead of 10 MHz; default/`.QemuVirt` is 10 MHz). `.Spike` selects QEMU
+  `spike` (10 MHz CLINT, HTIF console, no PLIC). `.MicrochipIcicle` and `.Spike` on
   RV32 and `.SifiveE` on RV64 fail closed. QEMU's `microchip-icicle-kit` starts all harts at
   the kernel entry; `_start` parks hart 1 while hart 0 (the E51 management core, RV64IMAC) runs
   the program, so use `riscv64imac`. Its MMUART0 at `0x20000000` is a 16550 with 4-byte
-  register stride (LSR at `+0x14`, IER at `+0x4`) on PLIC source 90.
+  register stride (LSR at `+0x14`, IER at `+0x4`) on PLIC source 90. QEMU `spike` has CLINT
+  at `0x02000000` but no PLIC or MMIO UART; console and exit use the HTIF device. The RISC-V
+  ELF emits weak 8-byte `tohost`/`fromhost` globals in a `.tohost` section for QEMU's HTIF
+  symbol lookup; `apps/QemuSpikeProbe/spike.ld` places that section at `0x80080000`.
 - Context frames are 256 bytes, or 528 bytes with `f0`-`f31`/`fcsr`; `mstatus` is restored with
   `MPP=M`, `MPIE=1`, and `FS`/`VS=Initial` so tasks may use the FPU and vector unit.
 - A vector task's `v0`-`v31` are saved below the GPR frame in a `vlenb`-sized area together with

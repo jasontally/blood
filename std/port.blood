@@ -74,11 +74,12 @@ priv fn port_rv32_virt() -> bool {
 
 /// Hardware machine for the bare-metal runtime. ESP32-C6 is the RV32 default when
 /// `select_machine` is never called; QEMU `virt` (CLINT 10 MHz), QEMU `sifive_u`
-/// (RV64, CLINT 1 MHz), QEMU `sifive_e` (RV32, CLINT 32.768 kHz) and QEMU
+/// (RV64, CLINT 1 MHz), QEMU `sifive_e` (RV32, CLINT 32.768 kHz), QEMU
 /// `microchip-icicle-kit` (RV64, CLINT 1 MHz, MMUART0 at `0x20000000` on PLIC source 90)
-/// select their machine before `init`. All share the CLINT/PLIC addresses with `virt`.
+/// and QEMU `spike` (RV64, CLINT 10 MHz, HTIF console, no PLIC) select their machine
+/// before `init`. All share the CLINT addresses with `virt`.
 @derive(Eq, Copy)
-pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle }
+pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle, Spike }
 
 priv fn port_machine_addr() -> u64 {
     // RV32 keeps the word at port_block+5752; RV64 uses the final 4 bytes of the 16384-byte
@@ -87,11 +88,12 @@ priv fn port_machine_addr() -> u64 {
 }
 
 /// Selects the machine before `purebloodedrtos.init`. Machines not implemented on the current
-/// word width fail closed: `.SifiveU` and `.MicrochipIcicle` on RV32, `.SifiveE` on RV64.
-/// `.Esp32C6` is ignored on RV64 (which defaults to QEMU `virt`).
+/// word width fail closed: `.SifiveU`, `.MicrochipIcicle` and `.Spike` on RV32, `.SifiveE` on
+/// RV64. `.Esp32C6` is ignored on RV64 (which defaults to QEMU `virt`).
 pub fn select_machine(machine: Machine) {
     if (machine is Machine.SifiveU && !port_wide())
         || (machine is Machine.MicrochipIcicle && !port_wide())
+        || (machine is Machine.Spike && !port_wide())
         || (machine is Machine.SifiveE && port_wide()) {
         // The RV32 dispatcher distinguishes 0 (ESP32-C6) and QEMU CLINT/PLIC machines (1 virt,
         // 3 sifive_e); the RV64 runtime covers QEMU CLINT/PLIC machines (virt, sifive_u,
@@ -104,6 +106,7 @@ pub fn select_machine(machine: Machine) {
         Machine.SifiveU => 2u32,
         Machine.SifiveE => 3u32,
         Machine.MicrochipIcicle => 4u32,
+        Machine.Spike => 5u32,
     }
     std.rt.cell_store_at<u32>(port_machine_addr(), v)
 }
@@ -115,6 +118,7 @@ pub fn current_machine() -> Machine {
     if v == 2u32 { Machine.SifiveU }
     else if v == 3u32 { Machine.SifiveE }
     else if v == 4u32 { Machine.MicrochipIcicle }
+    else if v == 5u32 { Machine.Spike }
     else if v == 1u32 || port_wide() { Machine.QemuVirt }
     else { Machine.Esp32C6 }
 }

@@ -227,6 +227,11 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     out.push("define weak hidden void @__blood_riscv_special_write(i32 %reg, i32 %val) #0 {\nentry:\n  switch i32 %reg, label %bad [ i32 0, label %w0 i32 7, label %w7 i32 9, label %w9 ]\nw0:\n  %z0 = zext i32 %val to i64\n  call void asm sideeffect \"csrw mstatus, $0\", \"r,~{memory}\"(i64 %z0)\n  ret void\nw7:\n  %z7 = zext i32 %val to i64\n  call void asm sideeffect \"csrw mie, $0\", \"r,~{memory}\"(i64 %z7)\n  ret void\nw9:\n  ret void\nbad:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
     out.push("define weak hidden void @__blood_riscv_halt() noreturn nounwind {\nentry:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\nhalt:\n  call void asm sideeffect \"wfi\", \"\"()\n  br label %halt\n}\n\n")
     out.push("define weak hidden void @__blood_riscv_syscall() #0 {\nentry:\n  call void asm sideeffect \"ecall\", \"~{memory}\"()\n  ret void\n}\n\n")
+    // Weak tohost/fromhost symbols let QEMU's HTIF model locate the host interface (spike)
+    // without conflicting with a user-provided definition; the spike linker script places
+    // this section at a fixed address and the probe writes console/exit words there.
+    out.push("@tohost = weak global i64 0, section \".tohost\", align 8\n")
+    out.push("@fromhost = weak global i64 0, section \".tohost\", align 8\n")
     out.push("@__blood_riscv_port_block = internal global [16384 x i8] zeroinitializer, align 16\n")
     // Secondary-hart release protocol: primary stores entry code here, fences, then writes each
     // target's CLINT MSIP; parked harts wake from wfi, run the entry on a private 16 KiB stack,
@@ -380,7 +385,7 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     out.push("switch_commit:\n  store i32 %target, ptr %cp, align 4\n  store i32 0, ptr %isrp, align 4\n  ret i64 %tsp2\n")
     out.push("no_switch:\n  store i32 0, ptr %isrp, align 4\n  ret i64 %frame_sp\n}\n\n")
 
-    out.push("@llvm.used = appending global [8 x ptr] [ptr @__blood_riscv_vector_table, ptr @__blood_riscv_interrupt_entry, ptr @__blood_riscv_exception_entry, ptr @__blood_riscv_restore_frame, ptr @__blood_riscv_isr_dispatch, ptr @__blood_riscv_vectors_install, ptr @__blood_riscv_secondary_code, ptr @__blood_riscv_secondary_stacks], section \"llvm.metadata\"\n\n")
+    out.push("@llvm.used = appending global [10 x ptr] [ptr @__blood_riscv_vector_table, ptr @__blood_riscv_interrupt_entry, ptr @__blood_riscv_exception_entry, ptr @__blood_riscv_restore_frame, ptr @__blood_riscv_isr_dispatch, ptr @__blood_riscv_vectors_install, ptr @__blood_riscv_secondary_code, ptr @__blood_riscv_secondary_stacks, ptr @tohost, ptr @fromhost], section \"llvm.metadata\"\n\n")
 }
 
 /// Weak bare-metal `_start` entry placed in `.text.init` for `RtMode.Program` executables.
