@@ -336,8 +336,9 @@ pub fn context_switch(to: ContextId) {
     }
     let switch_mode = std.target.special_read(.PortMode)
     if switch_mode == 1u32 || switch_mode == 3u32 {
-        // Direct cooperative switch (RV32, ESP32-C6 or QEMU virt): save this context's stack pointer into its own
-        // slot, point the current-core slot at `raw`, and let the runtime swap the register frame.
+        // Direct cooperative switch (RV32, ESP32-C6 or QEMU virt): save this context's stack
+        // pointer into its own slot, point the current-core slot at `raw`, and let the runtime
+        // swap the register frame.
         let cur_slot = port_ctx_slot(ctx_id(cur))
         let target_sp = std.rt.cell_load_at<u32>(tslot)
         std.rt.cell_store_at<u32>(port_core_slot(core), raw)
@@ -546,9 +547,9 @@ pub fn irq_disable(source: u32) {
 
 /// Clears a pending interrupt source. On Xtensa/ESP32-C6 this writes the target interrupt-clear
 /// register. On the QEMU `virt` ports (`PortMode == 2` RV64 and `PortMode == 3` RV32) this is a
-/// documented no-op: the
-/// PLIC has no pending-clear register (pending clears when the source deasserts or is claimed
-/// and completed by `irq_register`/ISR dispatch), and the CLINT timer is re-armed in the ISR.
+/// documented no-op: the PLIC has no pending-clear register (pending clears when the source
+/// deasserts or is claimed and completed by `irq_register`/ISR dispatch), and the CLINT timer is
+/// re-armed in the ISR.
 pub fn irq_clear_pending(source: u32) {
     if source >= 32u32 { return }
     if port_wide() || port_rv32_virt() { return }
