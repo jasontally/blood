@@ -381,7 +381,6 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     out.push("@llvm.used = appending global [8 x ptr] [ptr @__blood_riscv_vector_table, ptr @__blood_riscv_interrupt_entry, ptr @__blood_riscv_exception_entry, ptr @__blood_riscv_restore_frame, ptr @__blood_riscv_isr_dispatch, ptr @__blood_riscv_vectors_install, ptr @__blood_riscv_secondary_code, ptr @__blood_riscv_secondary_stacks], section \"llvm.metadata\"\n\n")
 }
 
-
 /// Weak bare-metal `_start` entry placed in `.text.init` for `RtMode.Program` executables.
 priv fn push_riscv64_start(mut out: str, units: Rv64Units) {
     let fpu = units.fpu

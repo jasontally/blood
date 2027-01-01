@@ -339,7 +339,6 @@ priv fn push_riscv32_target_helpers(mut out: str, fpu: bool) {
     out.push("@llvm.used = appending global [6 x ptr] [ptr @__blood_riscv_vector_table, ptr @__blood_riscv_interrupt_entry, ptr @__blood_riscv_exception_entry, ptr @__blood_riscv_restore_frame, ptr @__blood_riscv_isr_dispatch, ptr @__blood_riscv_vectors_install], section \"llvm.metadata\"\n\n")
 }
 
-
 /// Weak bare-metal `_start` entry placed in `.text.init` for `RtMode.Program` executables.
 ///
 /// Linker script contract (supplied by Blood's default `virt` script or `--linker-script PATH`):

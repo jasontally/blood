@@ -89,9 +89,13 @@ pub fn select_machine(machine: Machine) {
 // Shared QEMU virt (CLINT/PLIC) helpers used by both RV64 (PortMode 2) and RV32 (PortMode 3).
 // ESP32-C6 (PortMode 1) and Xtensa never enter these paths.
 
-priv fn port_plic_source_setup(core: u32, source: u32, priority: u32) {
-    // QEMU virt PLIC: source priority is global; threshold is per M-mode context (2*core).
+/// QEMU virt PLIC source priority is global (`irq_register`); the threshold is per M-mode
+/// context (`2*core`) and is enabled to 0 only by `irq_enable`.
+priv fn port_plic_set_priority(source: u32, priority: u32) {
     std.hw.mmio_write32(0x0c00_0000u64 + source.to_u64() * 4u64, priority)
+}
+
+priv fn port_plic_set_threshold(core: u32) {
     let ctx = core.to_u64() * 2u64
     std.hw.mmio_write32(0x0c20_0000u64 + ctx * 0x1000u64, 0u32)
 }
@@ -106,7 +110,7 @@ priv fn port_plic_set_enable(core: u32, source: u32, enable: bool) {
 
 priv fn port_plic_enable(core: u32, source: u32) {
     port_plic_set_enable(core, source, true)
-    port_plic_source_setup(core, source, 1u32)
+    port_plic_set_threshold(core)
     // mie.MEIE (bit 11) lets machine external interrupts reach the trap vector.
     std.target.special_write(.Intenable, std.target.special_read(.Intenable) | 2048u32)
 }
@@ -512,14 +516,14 @@ pub fn irq_register(source: u32, priority: u32, handler: fn(u32) -> ()) -> bool 
         std.rt.cell_store_at<u64>(slot + 0u64, code)
         std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
         std.rt.cell_store_at<u32>(slot + 12u64, priority)
-        port_plic_source_setup(core, source, priority)
+        port_plic_set_priority(source, priority)
         return true
     }
     std.rt.cell_store_at<u32>(slot + 0u64, priority)
     std.rt.cell_store_at<u32>(slot + 4u64, code.to_u32())
     std.rt.cell_store_at<u32>(slot + 8u64, 1u32)
     if port_rv32_virt() {
-        port_plic_source_setup(core, source, priority)
+        port_plic_set_priority(source, priority)
     }
     true
 }
