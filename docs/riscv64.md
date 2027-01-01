@@ -54,7 +54,8 @@ address-ordered coalescing free list.
   `spike` (10 MHz CLINT, HTIF console, no PLIC), and `.K230` selects QEMU `k230` (ACLINT
   at `0xF04000000`, PLIC at `0xF00000000`, UART0 `0x91400000` on PLIC source 16, 10 MHz
   ACLINT timebase). `.MicrochipIcicle`, `.Spike`, `.K230`, `.MilkvDuo` and
-  `.RiscvServerRef` on RV32 and `.SifiveE` on RV64 fail closed. QEMU `k230`'s boot ROM jumps to `0x08000000`; pass the RTOS ELF as
+  `.RiscvServerRef` on RV32 and `.SifiveE` on RV64 fail closed. QEMU `k230`'s boot ROM
+  jumps to `0x08000000`; pass the RTOS ELF as
   `-bios` (linked at `0x08000000` by `PureBloodedRTOS/apps/QemuK230Probe/k230.ld`) to start
   directly in M-mode without OpenSBI or a DTB. Its ns16550 UART0 is at `0x91400000` with
   4-byte register stride and PLIC source 16. `.MilkvDuo` selects QEMU `milkv-duo` (T-Head
