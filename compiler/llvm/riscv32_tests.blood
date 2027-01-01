@@ -213,7 +213,11 @@ test "emit_riscv32_rt_ir emits distinct imac/imafc program and library bare-meta
     assert imac_prog.contains("%mwa = add i32 %pb, 5752")
     assert imac_prog.contains("icmp eq i32 %mach, 3")
     assert imac_prog.contains("[5760 x i8]")
-    assert imac_prog.contains("br i1 %isqemu, label %virt_entry, label %c6_entry")
+    assert imac_prog.contains("br i1 %isot, label %ot_entry, label %qemu_or_c6")
+    assert imac_prog.contains("icmp eq i32 %mach, 6")
+    assert imac_prog.contains("ottick_rearm")
+    assert imac_prog.contains("otext_loop")
+    assert imac_prog.contains("br i1 %isq32, label %virt_entry, label %c6_entry")
     assert imac_prog.contains("vtick_rearm")
     assert imac_prog.contains("vext_loop")
 

@@ -11,6 +11,10 @@ priv const RISCV_CLINT_MTIME: u64 = 0x0200_BFF8u64;
 priv const RISCV_PLIC_PRIORITY: u64 = 0x0c00_0000u64;
 priv const RISCV_PLIC_ENABLE: u64 = 0x0c00_2000u64;
 priv const RISCV_PLIC_CLAIM0: u64 = 0x0c20_0004u64;
+/// QEMU opentitan ibex-timer base and PLIC context-0 claim register (PLIC at 0x48000000,
+/// context-base 0x200000, context-stride 8, UART0 TX watermark source 1).
+priv const RISCV_OPENTITAN_TIMER: u64 = 0x4010_0000u64;
+priv const RISCV_OPENTITAN_PLIC_CLAIM0: u64 = 0x4820_0004u64;
 
 /// Default weak bare-metal exit hook: halts the core in a `wfi` loop. Board HALs, RTOS shims,
 /// or emulator harnesses (for example the QEMU SiFive test finisher) may define a strong

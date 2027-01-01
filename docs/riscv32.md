@@ -49,8 +49,19 @@ QEMU `sifive_e`, which uses a 32.768 kHz CLINT timebase (so ticks must divide 32
 example 1024 Hz), a SiFive UART0 at `0x10013000` with PLIC source 3, XIP flash at
 `0x20400000`, and only 16 KiB of DTIM RAM at `0x80000000`. Supply a linker script that places
 code/rodata in XIP flash and data/bss/heap/stack in DTIM (see
-`PureBloodedRTOS/apps/QemuSifiveEProbe/sifive_e.ld`). `.SifiveU` on RV32 and `.SifiveE` on
-RV64 are rejected, and `.Esp32C6` on RV64 is ignored in favour of QEMU `virt`.
+`PureBloodedRTOS/apps/QemuSifiveEProbe/sifive_e.ld`).
+
+`std.port.select_machine(.Opentitan)` selects QEMU `opentitan` (RV32): QEMU resets to
+`0x20000400` in 1 MiB flash at `0x20000000`, with 128 KiB SRAM at `0x10000000`. It uses an
+ibex-uart at `0x40000000` (`CTRL` `+0x10`, `STATUS` `+0x14`, `WDATA` `+0x1C`,
+`INTR_TEST` `+8`), a PLIC at `0x48000000` (context 0 at `0x48200000`; UART0 TX watermark is
+source 1), and an ibex-timer at `0x40100000` (`LOWER0`/`UPPER0` `+0x104`/`+0x108`,
+`COMPARE_LOWER0`/`COMPARE_UPPER0` `+0x10C`/`+0x110`, `CTRL` `+0x04`) with QEMU's default
+10 kHz timebase driving `mcause` 7. QEMU's Ibex CPU has no `A` extension, so the RTOS port
+lock branches to a plain acquire/release load/store path on OpenTitan: LR/SC atomics are
+illegal there. `.SifiveU`, `.MicrochipIcicle` and `.Spike` on RV32 and `.SifiveE` and
+`.Opentitan` on RV64 are rejected, and `.Esp32C6` on RV64 is ignored in favour of QEMU
+`virt`.
 
 The RV32 port block is 5760 bytes (`__blood_riscv_port_block`, sized to the fields that the
 runtime and `std.port` use: 32 roots, 111 contexts, 2 cores of IRQ slots, 2 tick slots,
