@@ -104,3 +104,5 @@ records coerce to `i8`/`i16`/`i32`/`i64`; 9-16-byte records coerce to `[2 x i64]
 pass indirectly. Under `lp64d`, non-union structs with one or two scalar fields (float, double,
 or integer/pointer up to 64 bits) pass in `fa`/`a` registers; variadic calls and all other
 records use the integer rules.
+
+QEMU machine timer helpers `std.port.qemu_time_hz()` and `std.port.qemu_time_now()` expose the selected machine timebase and current mtime/ibex-timer count for `runtime.Time` layers (ESP32-C6 continues to use its SYSTIMER layer).
