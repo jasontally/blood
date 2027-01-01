@@ -54,7 +54,8 @@ address-ordered coalescing free list.
   `spike` (10 MHz CLINT, HTIF console, no PLIC), and `.K230` selects QEMU `k230` (ACLINT
   at `0xF04000000`, PLIC at `0xF00000000`, UART0 `0x91400000` on PLIC source 16, 10 MHz
   ACLINT timebase). `.MicrochipIcicle`, `.Spike`, `.K230`, `.MilkvDuo` and
-  `.RiscvServerRef` on RV32 and `.SifiveE` on RV64 fail closed. QEMU `k230`'s boot ROM
+  `.RiscvServerRef`, `.TtAtlantis` and `.XiangshanKunminghu` on RV32 and `.SifiveE` on
+  RV64 fail closed. QEMU `k230`'s boot ROM
   jumps to `0x08000000`; pass the RTOS ELF as
   `-bios` (linked at `0x08000000` by `PureBloodedRTOS/apps/QemuK230Probe/k230.ld`) to start
   directly in M-mode without OpenSBI or a DTB. Its ns16550 UART0 is at `0x91400000` with
@@ -65,8 +66,13 @@ address-ordered coalescing free list.
   (`PureBloodedRTOS/apps/QemuMilkvDuoProbe/milkv_duo.ld`). `.RiscvServerRef` selects QEMU
   `riscv-server-ref` (ACLINT mtimer at `0x02000000` with mtimecmp `+0` and mtime `+0x7FF8`,
   no PLIC, NS16550 at `0x10000000`, 10 MHz timebase); boot its ELF with
-  `-bios none -kernel` and the default 128 MiB linker script. QEMU's `microchip-icicle-kit`
-  starts all harts at the kernel entry; `_start` parks hart 1 while hart 0 (the E51
+  `-bios none -kernel` and the default 128 MiB linker script. `.TtAtlantis` selects QEMU
+  `tt-atlantis` (boot at `0x0` via `-bios`, ACLINT mtimer `0xa2180000` with mtime `+0`,
+  mtimecmp `+0x8000`, 1 GHz timebase, UART1 `0xd4110000` stride 4, no PLIC);
+  `.XiangshanKunminghu`
+  selects QEMU `xiangshan-kunminghu` (boot at `0x80000000` via `-bios`, ACLINT
+  `0x38000000` with mtimecmp `+0x4000` / mtime `+0xBFF8` / MSIP `+0` at 1 MHz,
+  serial `0x310b0000` stride 4, no PLIC). QEMU's `microchip-icicle-kit` starts all harts at the kernel entry; `_start` parks hart 1 while hart 0 (the E51
   management core, RV64IMAC) runs the program, so use `riscv64imac`. Its MMUART0 at `0x20000000` is a 16550 with 4-byte
   register stride (LSR at `+0x14`, IER at `+0x4`) on PLIC source 90. QEMU `spike` has CLINT
   at `0x02000000` but no PLIC or MMIO UART; console and exit use the HTIF device. The RISC-V
