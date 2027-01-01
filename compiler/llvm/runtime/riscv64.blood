@@ -351,10 +351,10 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     // 0x70000000; 9 = QEMU riscv-server-ref, ACLINT mtimer at 0x02000000 with mtimecmp +0,
     // mtime +0x7FF8, no PLIC; 10 = QEMU tt-atlantis, ACLINT mtimer at 0xA2180000 with
     // mtime +0, mtimecmp +0x8000 (1 GHz), no PLIC; 11 = QEMU xiangshan-kunminghu, ACLINT at
-    // 0x38000000, no PLIC; 12 = QEMU shakti_c uses the default CLINT/PLIC path (ACLINT
-    // 0x02000000 at 10 MHz, PLIC 0x0c000000, no wired PLIC source). Wide context slots
-    // (64 bytes) start at 1024
-    // with sp at +0. Only harts 0 and 1 have IRQ slots; higher harts skip external dispatch.
+    // 0x38000000, no PLIC; 12 = QEMU shakti_c uses the default CLINT/PLIC path
+    // (ACLINT 0x02000000 at 10 MHz, PLIC 0x0c000000, no wired PLIC source).
+    // Wide context slots (64 bytes) start at 1024 with sp at +0. Only harts 0
+    // and 1 have IRQ slots; higher harts skip external dispatch.
     out.push("define weak hidden i64 @__blood_riscv_isr_dispatch(i64 %frame_sp, i64 %mcause, i64 %hart) #0 {\nentry:\n")
     out.push("  %base = ptrtoint ptr @__blood_riscv_port_block to i64\n")
     out.push("  %mwa = add i64 %base, 16380\n  %mwp = inttoptr i64 %mwa to ptr\n  %mach = load i32, ptr %mwp, align 4\n  %isk230 = icmp eq i32 %mach, 7\n  %ismilkv = icmp eq i32 %mach, 8\n  %isref = icmp eq i32 %mach, 9\n  %istt = icmp eq i32 %mach, 10\n  %isxs = icmp eq i32 %mach, 11\n")
