@@ -203,7 +203,9 @@ priv fn port_virt_tick_disarm(core: u32) {
 }
 
 // QEMU opentitan ibex-timer at 0x40100000: LOWER0/UPPER0 read-only current count,
-// COMPARE_LOWER0/UPPER0 compare, CTRL bit0 ACTIVE. QEMU's default timebase is 10 kHz.
+// COMPARE_LOWER0/UPPER0 compare, CTRL bit0 ACTIVE. QEMU's default timebase is 10 kHz, so
+// the tick period is 10000 / hz: rates that do not divide 10000 round down (for example
+// 1000 Hz = 10 ticks exactly, 3000 Hz = 3 ticks = ~3333 Hz), and hz > 10000 returns None.
 priv const OPENTITAN_TIMER_BASE: u64 = 0x4010_0000u64;
 
 priv fn port_opentitan_tick_arm(hz: u32) -> Option<u64> {

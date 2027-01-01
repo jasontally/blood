@@ -296,7 +296,7 @@ priv fn push_riscv32_target_helpers(mut out: str, fpu: bool) {
     out.push("define weak hidden i32 @__blood_riscv_isr_dispatch(i32 %frame_sp, i32 %irq) #0 {\nentry:\n")
     out.push("  %base = ptrtoint ptr @__blood_riscv_port_block to i32\n")
     out.push("  %isrf = add i32 %base, 5744\n  %isrp = inttoptr i32 %isrf to ptr\n  store i32 1, ptr %isrp, align 4\n")
-    out.push("  %mwa = add i32 %base, 5752\n  %mwp = inttoptr i32 %mwa to ptr\n  %mach = load i32, ptr %mwp, align 4\n  %isvirt = icmp eq i32 %mach, 1\n  %ise = icmp eq i32 %mach, 3\n  %isot = icmp eq i32 %mach, 6\n  %isq32 = or i1 %isvirt, %ise\n  %isqemu = or i1 %isq32, %isot\n  br i1 %isot, label %ot_entry, label %qemu_or_c6\n")
+    out.push("  %mwa = add i32 %base, 5752\n  %mwp = inttoptr i32 %mwa to ptr\n  %mach = load i32, ptr %mwp, align 4\n  %isvirt = icmp eq i32 %mach, 1\n  %ise = icmp eq i32 %mach, 3\n  %isot = icmp eq i32 %mach, 6\n  %isq32 = or i1 %isvirt, %ise\n  br i1 %isot, label %ot_entry, label %qemu_or_c6\n")
     out.push("qemu_or_c6:\n  br i1 %isq32, label %virt_entry, label %c6_entry\n")
     // QEMU opentitan: mcause 7 machine timer = ibex-timer compare (COMPARE_LOWER0/UPPER0 at
     // 0x4010010C/0x40100110); mcause 11 machine external = PLIC context-0 claim at 0x48200004
