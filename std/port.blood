@@ -71,29 +71,31 @@ priv fn port_rv32_virt() -> bool {
 }
 
 /// Hardware machine for the bare-metal runtime. ESP32-C6 is the RV32 default when
-/// `select_machine` is never called; QEMU `virt` (CLINT 10 MHz) and QEMU `sifive_u`
-/// (CLINT 1 MHz, same CLINT/PLIC addresses) select their machine before `init`.
+/// `select_machine` is never called; QEMU `virt` (CLINT 10 MHz), QEMU `sifive_u`
+/// (RV64, CLINT 1 MHz) and QEMU `sifive_e` (RV32, CLINT 32.768 kHz) select their machine
+/// before `init`. `sifive_u` and `sifive_e` share the CLINT/PLIC addresses with `virt`.
 @derive(Eq, Copy)
-pub enum Machine { Esp32C6, QemuVirt, SifiveU }
+pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE }
 
 priv fn port_machine_addr() -> u64 {
     // RV32 keeps the word at port_block+5752; RV64 uses a reserved slot after its IRQ table.
     port_block_addr() + if port_wide() { 12640u64 } else { 5752u64 }
 }
 
-/// Selects the machine before `purebloodedrtos.init`. On RV32, `.SifiveU` is not implemented
-/// by the RV32 runtime and fails closed; `.Esp32C6` is ignored on RV64 (which defaults to
-/// QEMU `virt`).
+/// Selects the machine before `purebloodedrtos.init`. Machines not implemented on the current
+/// word width fail closed: `.SifiveU` on RV32, `.SifiveE` on RV64. `.Esp32C6` is ignored on
+/// RV64 (which defaults to QEMU `virt`).
 pub fn select_machine(machine: Machine) {
-    if machine is Machine.SifiveU && !port_wide() {
-        // The RV32 dispatcher only distinguishes 0 (ESP32-C6) and 1 (QEMU virt); fail closed
-        // instead of writing 2, which it would treat as C6.
+    if (machine is Machine.SifiveU && !port_wide()) || (machine is Machine.SifiveE && port_wide()) {
+        // The RV32 dispatcher distinguishes 0 (ESP32-C6) and QEMU CLINT/PLIC machines (1 virt,
+        // 3 sifive_e); the RV64 runtime is QEMU-only. Fail closed on mixed pairs.
         assert false
     }
     let v: u32 = match machine {
         Machine.Esp32C6 => 0u32,
         Machine.QemuVirt => 1u32,
         Machine.SifiveU => 2u32,
+        Machine.SifiveE => 3u32,
     }
     std.rt.cell_store_at<u32>(port_machine_addr(), v)
 }
@@ -103,6 +105,7 @@ pub fn select_machine(machine: Machine) {
 pub fn current_machine() -> Machine {
     let v = std.rt.cell_load_at<u32>(port_machine_addr())
     if v == 2u32 { Machine.SifiveU }
+    else if v == 3u32 { Machine.SifiveE }
     else if v == 1u32 || port_wide() { Machine.QemuVirt }
     else { Machine.Esp32C6 }
 }
@@ -141,9 +144,14 @@ priv fn port_plic_disable(core: u32, source: u32) {
 }
 
 /// Arms the CLINT machine timer for `core` at `hz` (10 MHz on QEMU `virt`, 1 MHz on
-/// `sifive_u`) and enables mie.MTIE. Returns the period in ticks, or None when it does not fit.
+/// `sifive_u`, 32.768 kHz on `sifive_e`) and enables mie.MTIE. Returns the period in ticks,
+/// or None when the period does not fit. `sifive_e`'s timebase is 32768 Hz, so usable tick
+/// rates are divisors of 32768 (for example 1024 Hz); 1000 Hz rounds down to 33 ticks.
 priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
-    let timebase: u64 = if current_machine() is Machine.SifiveU { 1_000_000u64 } else { 10_000_000u64 }
+    let machine = current_machine()
+    let timebase: u64 = if machine is Machine.SifiveU { 1_000_000u64 }
+        else if machine is Machine.SifiveE { 32_768u64 }
+        else { 10_000_000u64 }
     let period64 = timebase / hz.to_u64()
     if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return Option.None }
     let now = port_mmio_read64(0x0200_BFF8u64)

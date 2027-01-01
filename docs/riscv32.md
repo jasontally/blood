@@ -42,7 +42,22 @@ call `std.port.select_machine(.QemuVirt)` before `purebloodedrtos.init` to selec
 re-arming the CLINT `mtimecmp` at `0x02004000` from `mtime` at `0x0200BFF8` (10 MHz), and
 machine external interrupts (`mcause` 11) through the PLIC context 0 claim/complete at
 `0x0c200004`; `std.port.irq_register`/`irq_enable` use PLIC priority/enable at
-`0x0c000000`/`0x0c002000`. `std.port.context_create` keeps the 128-byte GPR frame, and the
+`0x0c000000`/`0x0c002000`.
+
+`std.port.select_machine(.SifiveE)` selects the same RV32 QEMU CLINT/PLIC runtime path for
+QEMU `sifive_e`, which uses a 32.768 kHz CLINT timebase (so ticks must divide 32768, for
+example 1024 Hz), a SiFive UART0 at `0x10013000` with PLIC source 3, XIP flash at
+`0x20400000`, and only 16 KiB of DTIM RAM at `0x80000000`. Supply a linker script that places
+code/rodata in XIP flash and data/bss/heap/stack in DTIM (see
+`PureBloodedRTOS/apps/QemuSifiveEProbe/sifive_e.ld`). `.SifiveU` on RV32 and `.SifiveE` on
+RV64 are rejected, and `.Esp32C6` on RV64 is ignored in favour of QEMU `virt`.
+
+The RV32 port block is 5760 bytes (`__blood_riscv_port_block`, sized to the fields that the
+runtime and `std.port` use: 32 roots, 111 contexts, 2 cores of IRQ slots, 2 tick slots,
+current/deferred/ISR words, and the machine word at offset 5752), which keeps the heap usable
+on 16 KiB DTIM parts.
+
+`std.port.context_create` keeps the 128-byte GPR frame, and the
 hard-float `riscv32imafc` frame is 272 bytes, so give tasks enough stack for the FPU frame.
 
 ## Linker scripts (`--linker-script PATH`)
