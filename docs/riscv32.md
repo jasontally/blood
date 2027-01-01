@@ -33,6 +33,18 @@ Omitting `-o` writes `<entry>.elf` for executables and `lib<entry>.a` for `--emi
 
 See [`examples/riscv32/`](../examples/riscv32/README.md) for a complete runnable QEMU `virt` firmware example (exercising heap/`Vec`, string output, 64-bit integer div/mod, `f32`/`f64` math, and 64-bit atomics) and a `--emit staticlib --emit-header` C ABI interop example.
 
+## QEMU `virt` RTOS port
+
+Bare-metal programs work on QEMU `virt` with either target out of the box (default built-in RAM
+linker script). For `std.port` RTOS ports, ESP32-C6 (`PortMode == 1`) remains the RV32 default;
+call `std.port.select_machine(.QemuVirt)` before `purebloodedrtos.init` to select QEMU `virt`
+(`PortMode == 3`). The runtime then dispatches machine timer interrupts (`mcause` 7) by
+re-arming the CLINT `mtimecmp` at `0x02004000` from `mtime` at `0x0200BFF8` (10 MHz), and
+machine external interrupts (`mcause` 11) through the PLIC context 0 claim/complete at
+`0x0c200004`; `std.port.irq_register`/`irq_enable` use PLIC priority/enable at
+`0x0c000000`/`0x0c002000`. `std.port.context_create` keeps the 128-byte GPR frame, and the
+hard-float `riscv32imafc` frame is 272 bytes, so give tasks enough stack for the FPU frame.
+
 ## Linker scripts (`--linker-script PATH`)
 
 Executable links invoke `ld.lld --gc-sections -T <script>` directly. When neither `--linker-script PATH` nor a package `-T`/`--script` linker flag is given, Blood uses its built-in QEMU `virt` RAM linker script (`ORIGIN = 0x80000000`, `LENGTH = 128M`, 64 KiB stack).

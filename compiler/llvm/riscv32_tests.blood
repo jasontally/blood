@@ -208,6 +208,12 @@ test "emit_riscv32_rt_ir emits distinct imac/imafc program and library bare-meta
     assert imafc_prog.contains("sub i32 %top, 272")
     assert imafc_prog.contains("addi sp, sp, -272")
     assert imafc_prog.contains("addi sp, sp, 272")
+    assert imafc_prog.contains("store i32 14464, ptr %msp")
+    // QEMU virt machine path: machine word at port_block+5752 and CLINT/PLIC dispatch.
+    assert imac_prog.contains("%mwa = add i32 %pb, 5752")
+    assert imac_prog.contains("br i1 %isvirt, label %virt_entry, label %c6_entry")
+    assert imac_prog.contains("vtick_rearm")
+    assert imac_prog.contains("vext_loop")
 
     // Static archive (`RtMode.Library`) must omit `_start` so C/RTOS startup owns the reset vector.
     let imac_lib = (RtInput { target: "riscv32imac", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode: RtMode.Library }).emit_riscv32_rt_ir()?
