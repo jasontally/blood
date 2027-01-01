@@ -233,20 +233,26 @@ priv fn port_mtime_addr() -> u64 {
     else { port_clint_base() + 0xBFF8u64 }
 }
 
-/// Arms the CLINT machine timer for `core` at `hz` (10 MHz on QEMU `virt`, 1 MHz on
-/// `sifive_u`, `microchip-icicle-kit` and `xiangshan-kunminghu`, 32.768 kHz on `sifive_e`,
-/// 1 GHz on `tt-atlantis`)
-/// and enables mie.MTIE. Returns the period in ticks, or None when the period does not fit.
-/// `sifive_e`'s timebase is 32768 Hz, so usable tick rates are divisors of 32768 (for
-/// example 1024 Hz); 1000 Hz rounds down to 32 ticks (~1024 Hz).
-priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
+/// Canonical QEMU RISC-V machine timer frequency: `virt`/`spike` 10 MHz;
+/// `sifive_u`, `microchip-icicle-kit` and `xiangshan-kunminghu` 1 MHz; `sifive_e`
+/// 32.768 kHz; `tt-atlantis` 1 GHz; `opentitan` 10 kHz.
+priv fn port_timebase_hz() -> u64 {
     let machine = current_machine()
-    let timebase: u64 = if machine is Machine.SifiveU || machine is Machine.MicrochipIcicle
+    if machine is Machine.SifiveU || machine is Machine.MicrochipIcicle
         || machine is Machine.XiangshanKunminghu {
         1_000_000u64
     } else if machine is Machine.SifiveE { 32_768u64 }
     else if machine is Machine.TtAtlantis { 1_000_000_000u64 }
+    else if machine is Machine.Opentitan { 10_000u64 }
     else { 10_000_000u64 }
+}
+
+/// Arms the CLINT machine timer for `core` at `hz` and enables mie.MTIE.
+/// Returns the period in ticks, or None when the period does not fit. `sifive_e`'s
+/// timebase is 32768 Hz, so usable tick rates are divisors of 32768 (for example
+/// 1024 Hz); 1000 Hz rounds down to 32 ticks (~1024 Hz).
+priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
+    let timebase = port_timebase_hz()
     let period64 = timebase / hz.to_u64()
     if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return Option.None }
     let now = port_mmio_read64(port_mtime_addr())
@@ -325,20 +331,16 @@ pub fn halt() -> () { std.target.halt() }
 /// `sifive_e` 32.768 kHz; `tt-atlantis` 1 GHz; `opentitan` 10 kHz. ESP32-C6 uses its own
 /// SYSTIMER layer and must not call this helper.
 pub fn qemu_time_hz() -> u32 {
-    let machine = current_machine()
-    if machine is Machine.SifiveU || machine is Machine.MicrochipIcicle
-        || machine is Machine.XiangshanKunminghu {
-        1_000_000u32
-    } else if machine is Machine.SifiveE { 32_768u32 }
-    else if machine is Machine.TtAtlantis { 1_000_000_000u32 }
-    else if machine is Machine.Opentitan { 10_000u32 }
-    else { 10_000_000u32 }
+    if current_machine() is Machine.Esp32C6 { assert false }
+    port_timebase_hz().to_u32()
 }
 
 /// Current QEMU machine timer count (CLINT/ACLINT mtime or OpenTitan ibex-timer). The
 /// result wraps at 64 bits; convert with `qemu_time_hz()` for monotonic time.
 pub fn qemu_time_now() -> u64 {
-    if current_machine() is Machine.Opentitan {
+    let machine = current_machine()
+    if machine is Machine.Esp32C6 { assert false }
+    if machine is Machine.Opentitan {
         port_mmio_read64(OPENTITAN_TIMER_BASE + 0x104u64)
     } else {
         port_mmio_read64(port_mtime_addr())
