@@ -44,10 +44,12 @@ priv const PORT_IRQ_STRIDE: u64 = 16u64;
 priv const PORT_TICK_BASE: u64 = 5664u64;
 priv const PORT_TICK_CORE_STRIDE: u64 = 16u64;
 
-// Wide (RV64, QEMU virt) port block layout. The runtime's compiler-emitted port block is
-// 16384 bytes: roots at 0 (same 32-byte slots), 64-byte context slots from 1024, the
-// current/deferred/ISR words, 16-byte tick slots (handler u64, period u64), and a
-// 32-source x 16-byte IRQ table per core (handler u64, flag u32, priority u32).
+// Wide (RV64, QEMU virt/sifive_u/microchip-icicle-kit) port block layout. The runtime's
+// compiler-emitted port block is 16384 bytes: roots at 0 (same 32-byte slots), 64-byte
+// context slots from 1024, the current/deferred/ISR words, 16-byte tick slots (handler u64,
+// period u64), and a 192-source x 16-byte IRQ table per core (handler u64, flag u32,
+// priority u32) covering the Microchip PolarFire PLIC source 90 MMUART0 interrupt. The
+// machine word lives in the final 4 bytes at offset 16380.
 priv const PORT64_CTX_BASE: u64 = 1024u64;
 priv const PORT64_CTX_STRIDE: u64 = 64u64;
 priv const PORT64_CURRENT_BASE: u64 = 8192u64;
@@ -56,7 +58,7 @@ priv const PORT64_ISR_BASE: u64 = 8256u64;
 priv const PORT64_TICK_BASE: u64 = 8288u64;
 priv const PORT64_CROSSCORE_BASE: u64 = 8416u64;
 priv const PORT64_IRQ_BASE: u64 = 8544u64;
-priv const PORT64_IRQ_CORE_STRIDE: u64 = 512u64;
+priv const PORT64_IRQ_CORE_STRIDE: u64 = 3072u64;
 
 /// True on the RV64 QEMU `virt` port (`PortMode == 2`), whose contexts use 64-byte slots with
 /// 64-bit stack pointers and whose tick is the CLINT machine timer.
@@ -72,21 +74,25 @@ priv fn port_rv32_virt() -> bool {
 
 /// Hardware machine for the bare-metal runtime. ESP32-C6 is the RV32 default when
 /// `select_machine` is never called; QEMU `virt` (CLINT 10 MHz), QEMU `sifive_u`
-/// (RV64, CLINT 1 MHz) and QEMU `sifive_e` (RV32, CLINT 32.768 kHz) select their machine
-/// before `init`. `sifive_u` and `sifive_e` share the CLINT/PLIC addresses with `virt`.
+/// (RV64, CLINT 1 MHz), QEMU `sifive_e` (RV32, CLINT 32.768 kHz) and QEMU
+/// `microchip-icicle-kit` (RV64, CLINT 1 MHz, MMUART0 at `0x20000000` on PLIC source 90)
+/// select their machine before `init`. All share the CLINT/PLIC addresses with `virt`.
 @derive(Eq, Copy)
-pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE }
+pub enum Machine { Esp32C6, QemuVirt, SifiveU, SifiveE, MicrochipIcicle }
 
 priv fn port_machine_addr() -> u64 {
-    // RV32 keeps the word at port_block+5752; RV64 uses a reserved slot after its IRQ table.
-    port_block_addr() + if port_wide() { 12640u64 } else { 5752u64 }
+    // RV32 keeps the word at port_block+5752; RV64 uses the final 4 bytes of the 16384-byte
+    // block (after the 2 x 192-source IRQ table ending at 14688).
+    port_block_addr() + if port_wide() { 16380u64 } else { 5752u64 }
 }
 
 /// Selects the machine before `purebloodedrtos.init`. Machines not implemented on the current
-/// word width fail closed: `.SifiveU` on RV32, `.SifiveE` on RV64. `.Esp32C6` is ignored on
-/// RV64 (which defaults to QEMU `virt`).
+/// word width fail closed: `.SifiveU` and `.MicrochipIcicle` on RV32, `.SifiveE` on RV64.
+/// `.Esp32C6` is ignored on RV64 (which defaults to QEMU `virt`).
 pub fn select_machine(machine: Machine) {
-    if (machine is Machine.SifiveU && !port_wide()) || (machine is Machine.SifiveE && port_wide()) {
+    if (machine is Machine.SifiveU && !port_wide())
+        || (machine is Machine.MicrochipIcicle && !port_wide())
+        || (machine is Machine.SifiveE && port_wide()) {
         // The RV32 dispatcher distinguishes 0 (ESP32-C6) and QEMU CLINT/PLIC machines (1 virt,
         // 3 sifive_e); the RV64 runtime is QEMU-only. Fail closed on mixed pairs.
         assert false
@@ -96,6 +102,7 @@ pub fn select_machine(machine: Machine) {
         Machine.QemuVirt => 1u32,
         Machine.SifiveU => 2u32,
         Machine.SifiveE => 3u32,
+        Machine.MicrochipIcicle => 4u32,
     }
     std.rt.cell_store_at<u32>(port_machine_addr(), v)
 }
@@ -106,6 +113,7 @@ pub fn current_machine() -> Machine {
     let v = std.rt.cell_load_at<u32>(port_machine_addr())
     if v == 2u32 { Machine.SifiveU }
     else if v == 3u32 { Machine.SifiveE }
+    else if v == 4u32 { Machine.MicrochipIcicle }
     else if v == 1u32 || port_wide() { Machine.QemuVirt }
     else { Machine.Esp32C6 }
 }
@@ -144,14 +152,16 @@ priv fn port_plic_disable(core: u32, source: u32) {
 }
 
 /// Arms the CLINT machine timer for `core` at `hz` (10 MHz on QEMU `virt`, 1 MHz on
-/// `sifive_u`, 32.768 kHz on `sifive_e`) and enables mie.MTIE. Returns the period in ticks,
-/// or None when the period does not fit. `sifive_e`'s timebase is 32768 Hz, so usable tick
-/// rates are divisors of 32768 (for example 1024 Hz); 1000 Hz rounds down to 32 ticks (~1024 Hz).
+/// `sifive_u` and `microchip-icicle-kit`, 32.768 kHz on `sifive_e`) and enables mie.MTIE.
+/// Returns the period in ticks, or None when the period does not fit. `sifive_e`'s timebase
+/// is 32768 Hz, so usable tick rates are divisors of 32768 (for example 1024 Hz); 1000 Hz
+/// rounds down to 32 ticks (~1024 Hz).
 priv fn port_virt_tick_arm(core: u32, hz: u32) -> Option<u64> {
     let machine = current_machine()
-    let timebase: u64 = if machine is Machine.SifiveU { 1_000_000u64 }
-        else if machine is Machine.SifiveE { 32_768u64 }
-        else { 10_000_000u64 }
+    let timebase: u64 = if machine is Machine.SifiveU || machine is Machine.MicrochipIcicle {
+        1_000_000u64
+    } else if machine is Machine.SifiveE { 32_768u64 }
+    else { 10_000_000u64 }
     let period64 = timebase / hz.to_u64()
     if period64 == 0u64 || period64 > 0xFFFF_FFFFu64 { return Option.None }
     let now = port_mmio_read64(0x0200_BFF8u64)
@@ -530,8 +540,14 @@ pub fn context_destroy(id: ContextId) {
 
 // ---------------------------------------------------------------- IRQ registration and tick
 
+/// Number of IRQ slots per core: RV64 supports the full PolarFire PLIC source range used by
+/// MMUART0 (source 90); RV32/Xtensa keep 32.
+priv fn port_irq_source_limit() -> u32 {
+    if port_wide() { 192u32 } else { 32u32 }
+}
+
 priv fn port_irq_slot(core: u32, source: u32) -> u64 {
-    assert core < 2u32 && source < 32u32
+    assert core < 2u32 && source < port_irq_source_limit()
     if port_wide() {
         return port_block_addr() + PORT64_IRQ_BASE + core.to_u64() * PORT64_IRQ_CORE_STRIDE + source.to_u64() * 16u64
     }
@@ -539,7 +555,7 @@ priv fn port_irq_slot(core: u32, source: u32) -> u64 {
 }
 
 pub fn irq_register(source: u32, priority: u32, handler: fn(u32) -> ()) -> bool {
-    if source >= 32u32 { return false }
+    if source >= port_irq_source_limit() { return false }
     let core = std.target.core_id()
     let slot = port_irq_slot(core, source)
     let saved = std.port.interrupt_save()
@@ -562,7 +578,7 @@ pub fn irq_register(source: u32, priority: u32, handler: fn(u32) -> ()) -> bool 
 }
 
 pub fn irq_unregister(source: u32) {
-    if source >= 32u32 { return }
+    if source >= port_irq_source_limit() { return }
     let slot = port_irq_slot(std.target.core_id(), source)
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
@@ -578,7 +594,7 @@ pub fn irq_unregister(source: u32) {
 }
 
 pub fn irq_enable(source: u32) {
-    if source >= 32u32 { return }
+    if source >= port_irq_source_limit() { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
     if port_wide() || port_rv32_virt() {
@@ -592,7 +608,7 @@ pub fn irq_enable(source: u32) {
 }
 
 pub fn irq_disable(source: u32) {
-    if source >= 32u32 { return }
+    if source >= port_irq_source_limit() { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }
     if port_wide() || port_rv32_virt() {
@@ -611,7 +627,7 @@ pub fn irq_disable(source: u32) {
 /// deasserts or is claimed and completed by `irq_register`/ISR dispatch), and the CLINT timer is
 /// re-armed in the ISR.
 pub fn irq_clear_pending(source: u32) {
-    if source >= 32u32 { return }
+    if source >= port_irq_source_limit() { return }
     if port_wide() || port_rv32_virt() { return }
     let saved = std.port.interrupt_save()
     defer { std.port.interrupt_restore(saved) }

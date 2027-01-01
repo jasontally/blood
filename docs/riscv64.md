@@ -48,18 +48,24 @@ address-ordered coalescing free list.
 ## `std.target` / `std.port` (RTOS ports)
 
 - `PortMode` reads `2`. `irq_save`/`irq_restore` mask `mstatus.MIE`; `core_id` reads
-  `mhartid`. `std.port.select_machine(.SifiveU)` selects the QEMU `sifive_u` machine (same
-  CLINT/PLIC addresses, 1 MHz CLINT timebase instead of 10 MHz; default/`.QemuVirt` is 10 MHz).
+  `mhartid`. `std.port.select_machine(.SifiveU)` selects the QEMU `sifive_u` machine and
+  `.MicrochipIcicle` selects QEMU `microchip-icicle-kit` (same CLINT/PLIC addresses, 1 MHz
+  CLINT timebase instead of 10 MHz; default/`.QemuVirt` is 10 MHz). `.MicrochipIcicle` on
+  RV32 and `.SifiveE` on RV64 fail closed. QEMU's `microchip-icicle-kit` starts all harts at
+  the kernel entry; `_start` parks hart 1 while hart 0 (the E51 management core, RV64IMAC) runs
+  the program, so use `riscv64imac`. Its MMUART0 at `0x20000000` is a 16550 with 4-byte
+  register stride (LSR at `+0x14`, IER at `+0x4`) on PLIC source 90.
 - Context frames are 256 bytes, or 528 bytes with `f0`-`f31`/`fcsr`; `mstatus` is restored with
   `MPP=M`, `MPIE=1`, and `FS`/`VS=Initial` so tasks may use the FPU and vector unit.
 - A vector task's `v0`-`v31` are saved below the GPR frame in a `vlenb`-sized area together with
   `vtype`, `vl`, and `vcsr`, and restored before the GPRs, so preemptive switches preserve any
   vector register length at run time.
-- The 16384-byte port block reserves 8 hart slots (PureBloodedRTOS uses 2 cores, hart 0 and
-  hart 1): roots at 0, 64-byte context slots at 1024, 4-byte/hart current/deferred/ISR words at
+- The 16384-byte port block reserves slots for harts 0 and 1 (PureBloodedRTOS uses 2 cores):
+  roots at 0, 64-byte context slots at 1024, 4-byte/hart current/deferred/ISR words at
   8192/8224/8256, 16-byte/hart tick slots at 8288 (handler, period), 16-byte/hart cross-core
-  slots at 8416 (handler, flag), and 512-byte/hart IRQ slots at 8544 (32 sources x 16 bytes:
-  handler, flag, priority). Harts read `mhartid`; `_start` parks secondary harts in `wfi` until
+  slots at 8416 (handler, flag), 3072-byte/hart IRQ slots at 8544 (192 sources x 16 bytes:
+  handler, flag, priority; covers PolarFire PLIC source 90), and the machine word at the final
+  4 bytes offset 16380. Harts read `mhartid`; `_start` parks secondary harts in `wfi` until
   `std.target.start_core1(entry)` (once only) sets the shared entry and writes hart 1's CLINT
   MSIP, then runs the entry on a private 16 KiB stack.
 - Each hart has its own CLINT `mtimecmp` at `0x02004000 + 8*hart` (10 MHz timebase); timer

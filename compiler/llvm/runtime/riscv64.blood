@@ -337,11 +337,13 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     out.push("define weak hidden void @__blood_riscv_vector_table() #3 section \".vectors\" align 256 {\nentry:\n  call void asm sideeffect \"${vt}\", \"\"()\n  unreachable\n}\n\n")
     out.push("define weak hidden void @__blood_riscv_vectors_install() #0 {\nentry:\n  %p = ptrtoint ptr @__blood_riscv_vector_table to i64\n  %m = or i64 %p, 1\n  call void asm sideeffect \"csrw mtvec, $0\", \"r,~{memory}\"(i64 %m)\n  ret void\n}\n\n")
 
-    // Pure-IR ISR dispatcher for the wide port block (16384 bytes, up to 8 harts):
+    // Pure-IR ISR dispatcher for the wide port block (16384 bytes):
     // current 8192 (4B/hart), deferred 8224, ISR 8256, tick 8288 (16B/hart: handler u64,
-    // period u64), cross-core 8416 (16B/hart: handler u64, flag u32), IRQ 8544 (512B/hart:
-    // 32 sources x 16B: handler u64, flag u32, priority u32). Wide context slots (64 bytes)
-    // start at 1024 with sp at +0.
+    // period u64), cross-core 8416 (16B/hart: handler u64, flag u32), IRQ 8544 (3072B/hart
+    // for 2 harts: 192 sources x 16B: handler u64, flag u32, priority u32, covering the
+    // PolarFire MMUART0 PLIC source 90), machine word 16380. Wide context slots (64 bytes)
+    // start at 1024 with sp at +0. Only harts 0 and 1 have IRQ slots; higher harts skip
+    // external dispatch.
     out.push("define weak hidden i64 @__blood_riscv_isr_dispatch(i64 %frame_sp, i64 %mcause, i64 %hart) #0 {\nentry:\n")
     out.push("  %base = ptrtoint ptr @__blood_riscv_port_block to i64\n")
     out.push("  %hart32 = trunc i64 %hart to i32\n  %boot = add i32 %hart32, 1\n")
@@ -357,8 +359,8 @@ priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
     out.push("soft_call:\n  %scfn = inttoptr i64 %sch to ptr\n  call fastcc void %scfn(ptr null)\n  br label %after_handler\n")
     out.push("ext:\n  %cbh = shl i64 %hart, 13\n  %cbase = add i64 203423744, %cbh\n  %cclaim = add i64 %cbase, 4\n  %claimp = inttoptr i64 %cclaim to ptr\n  br label %ext_loop\n")
     out.push("ext_loop:\n  %claim = load volatile i32, ptr %claimp, align 4\n  %cz = icmp eq i32 %claim, 0\n  br i1 %cz, label %after_handler, label %ext_have\n")
-    out.push("ext_have:\n  %cge = icmp uge i32 %claim, 32\n  br i1 %cge, label %ext_complete, label %ext_lookup\n")
-    out.push("ext_lookup:\n  %cidx = zext i32 %claim to i64\n  %h512 = mul i64 %hart, 512\n  %src16 = mul i64 %cidx, 16\n  %islot = add i64 %base, 8544\n  %islot2 = add i64 %islot, %h512\n  %islot3 = add i64 %islot2, %src16\n  %ihp = inttoptr i64 %islot3 to ptr\n  %ifl = getelementptr inbounds i8, ptr %ihp, i64 8\n  %iflag = load i32, ptr %ifl, align 4\n  %ih = load i64, ptr %ihp, align 8\n  %ifnz = icmp ne i32 %iflag, 0\n  %ihnz = icmp ne i64 %ih, 0\n  %ihok = and i1 %ifnz, %ihnz\n  br i1 %ihok, label %ext_call, label %ext_complete\n")
+    out.push("ext_have:\n  %cge = icmp uge i32 %claim, 192\n  %hge = icmp uge i64 %hart, 2\n  %skip = or i1 %cge, %hge\n  br i1 %skip, label %ext_complete, label %ext_lookup\n")
+    out.push("ext_lookup:\n  %cidx = zext i32 %claim to i64\n  %h3072 = mul i64 %hart, 3072\n  %src16 = mul i64 %cidx, 16\n  %islot = add i64 %base, 8544\n  %islot2 = add i64 %islot, %h3072\n  %islot3 = add i64 %islot2, %src16\n  %ihp = inttoptr i64 %islot3 to ptr\n  %ifl = getelementptr inbounds i8, ptr %ihp, i64 8\n  %iflag = load i32, ptr %ifl, align 4\n  %ih = load i64, ptr %ihp, align 8\n  %ifnz = icmp ne i32 %iflag, 0\n  %ihnz = icmp ne i64 %ih, 0\n  %ihok = and i1 %ifnz, %ihnz\n  br i1 %ihok, label %ext_call, label %ext_complete\n")
     out.push("ext_call:\n  %ihfn = inttoptr i64 %ih to ptr\n  call fastcc void %ihfn(i32 %claim, ptr null)\n  br label %ext_complete\n")
     out.push("ext_complete:\n  store volatile i32 %claim, ptr %claimp, align 4\n  br label %ext_loop\n")
     out.push("after_handler:\n  %df = add i64 %base, 8224\n  %df2 = add i64 %df, %h4\n  %dp = inttoptr i64 %df2 to ptr\n  %target = load i32, ptr %dp, align 4\n")
