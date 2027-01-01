@@ -77,6 +77,9 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
         TargetSpecCase { target: ESP32S3, llvm_target: compiler.LlvmTarget.Esp32s3, arch: compiler.TargetArch.Xtensa, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "esp32s3", triple: "xtensa-esp32s3-unknown" },
         TargetSpecCase { target: RISCV32_IMAC, llvm_target: compiler.LlvmTarget.Riscv32Imac, arch: compiler.TargetArch.Riscv32, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "riscv32imac", triple: "riscv32imac-unknown-none-elf" },
         TargetSpecCase { target: RISCV32_IMAFC, llvm_target: compiler.LlvmTarget.Riscv32Imafc, arch: compiler.TargetArch.Riscv32, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "riscv32imafc", triple: "riscv32imafc-unknown-none-elf" },
+        TargetSpecCase { target: RISCV64_IMAC, llvm_target: compiler.LlvmTarget.Riscv64Imac, arch: compiler.TargetArch.Riscv64, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "riscv64imac", triple: "riscv64imac-unknown-none-elf" },
+        TargetSpecCase { target: RISCV64_IMAFDC, llvm_target: compiler.LlvmTarget.Riscv64Imafdc, arch: compiler.TargetArch.Riscv64, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "riscv64imafdc", triple: "riscv64imafdc-unknown-none-elf" },
+        TargetSpecCase { target: RISCV64_IMAFDCV, llvm_target: compiler.LlvmTarget.Riscv64Imafdcv, arch: compiler.TargetArch.Riscv64, os: compiler.TargetOsKind.None, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "riscv64imafdcv", triple: "riscv64imafdcv-unknown-none-elf" },
     ]
 }
 
@@ -472,7 +475,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty-three canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-six canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -484,7 +487,7 @@ test "all twenty-three canonical targets differ in equality, ordering, hash, Sho
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 23
+    assert all.len() == 26
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti

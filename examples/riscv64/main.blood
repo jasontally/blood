@@ -1,0 +1,40 @@
+namespace rv64vec;
+
+priv fn putc(c: u8) {
+    while (std.hw.mmio_read8(0x1000_0005u64) & 0x20u8) == 0u8 { }
+    std.hw.mmio_write8(0x1000_0000u64, c)
+}
+
+priv fn puts(s: str) {
+    for i in 0u64..s.len { putc(s.byte(i)) }
+}
+
+priv fn finish(code: u32) {
+    std.hw.mmio_write32(0x0010_0000u64, (code << 16u32) | 0x3333u32)
+    while true { }
+}
+
+priv fn dyn(seed: i32) -> i32 {
+    return seed + std.hw.mmio_read8(0x1000_0000u64).to_i32()
+}
+
+pub fn main() -> u8 {
+    puts("rv64vec: start\n")
+    let a = std.simd.i32x4.splat(dyn(2i32))
+    let b = std.simd.i32x4.splat(dyn(3i32))
+    let c = a * b + a
+    let arr = std.simd.i32x4.to_array(c)
+    if arr[0] != 8i32 || arr[1] != 8i32 || arr[2] != 8i32 || arr[3] != 8i32 {
+        puts("FAIL vec\n")
+        finish(1u32)
+    }
+    let v = std.simd.i32x4.from_array([dyn(1i32), 2i32, 3i32, 4i32])
+    let s = std.simd.i32x4.reduce_add(v)
+    if s != 10i32 {
+        puts("FAIL reduce\n")
+        finish(2u32)
+    }
+    puts("PASS rv64vec\n")
+    finish(0u32)
+    0u8
+}

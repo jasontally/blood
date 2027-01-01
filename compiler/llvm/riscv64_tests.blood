@@ -1,0 +1,189 @@
+/// Tests for bare-metal 64-bit RISC-V (`riscv64imac`, `riscv64imafdc`, `riscv64imafdcv`)
+/// target profiles, `lp64`/`lp64d` C ABI aggregate lowering, and bare-metal runtime IR
+/// (`_start`, FPU/vector init, 64-bit frames, RVV vtype/vl/vcsr save/restore).
+namespace compiler;
+
+priv fn rv64_m() -> BirModule {
+    let m: BirModule = empty_module()
+    for s in [BirScalar.U8, BirScalar.U16, BirScalar.U32, BirScalar.U64, BirScalar.F32, BirScalar.F64] {
+        m.types.push(ty_scalar(s))
+    }
+    m.types.push(BirTypeNode.Unit)
+    m.types.push(BirTypeNode.Array { elem: 0, len: 9 })
+    m.types.push(BirTypeNode.Array { elem: 0, len: 16 })
+    m
+}
+
+priv fn rv64_s(mut m: BirModule, tys: Vec<u32>, align: u32, nopad: bool) -> u32 {
+    let def = m.refs.len().to_u32()
+    m.refs.push(tlayout(def.to_u64() + 1))
+    let names = ["a", "b", "c", "d", "e"]
+    m.structs.push(BirStructDef {
+        def,
+        fields: [BirField { name: names[i].clone(), ty: tys[i], align: 0 } for i in 0..tys.len()],
+        field_ranges: no_ranges(),
+        repr: BirRepr.C { nopad },
+        align,
+    })
+    m.struct_order.push(def)
+    m.types.push(BirTypeNode.Struct { def })
+    def
+}
+
+priv fn rv64_class(m: BirModule, abi: CAbi, def: u32) -> str {
+    let memo: EmitMemo = emit_memo_at(m, PtrWidth.B64)
+    try {
+        let a = c_aggregate_abi_with(m, mut memo, abi, def, AapcsHfa.Allow, AapcsAlign.Declared)?
+        let pass = match a.pass {
+            CPass.Hfa => "hfa"
+            CPass.Word => "word"
+            CPass.Pair => "pair"
+            CPass.Wide => "wide"
+            CPass.Eightbytes => "eightbytes"
+            CPass.Scalar => "scalar"
+            CPass.Array => "array"
+            CPass.Memory => "memory"
+            CPass.ByVal => "byval"
+            CPass.ZeroSized => "zero"
+        }
+        "$pass ${a.ty} | ${a.ret} | ${a.arg}"
+    } catch { BodyGap { reason } => reason }
+}
+
+test "RV64 lp64 and lp64d classify C aggregates, floats, nested and over-aligned structs, and variadic fallback" {
+    let m = rv64_m()
+    let s0 = rv64_s(mut m, [], 0, false)
+    let s1 = rv64_s(mut m, [0], 0, false)
+    let s2 = rv64_s(mut m, [1], 0, false)
+    let s4 = rv64_s(mut m, [2], 0, false)
+    let s4_2 = rv64_s(mut m, [2, 2], 0, false)
+    let s8 = rv64_s(mut m, [3], 0, false)
+    let s16 = rv64_s(mut m, [3, 3], 0, false)
+    let s12 = rv64_s(mut m, [2, 2, 2], 0, false)
+    let s20 = rv64_s(mut m, [3, 3, 2], 0, false)
+    let f1 = rv64_s(mut m, [4], 0, false)
+    let f2 = rv64_s(mut m, [4, 4], 0, false)
+    let f3 = rv64_s(mut m, [4, 4, 4], 0, false)
+    let d1 = rv64_s(mut m, [5], 0, false)
+    let d2 = rv64_s(mut m, [5, 5], 0, false)
+    let fd = rv64_s(mut m, [4, 5], 0, false)
+    let fi = rv64_s(mut m, [4, 2], 0, false)
+    let uf = rv64_s(mut m, [2, 4], 0, false)
+    let di = rv64_s(mut m, [5, 2], 0, false)
+    let i8d = rv64_s(mut m, [0, 5], 0, false)
+    let c2 = rv64_s(mut m, [0, 0], 0, false)
+    let c9 = rv64_s(mut m, [7], 0, false)
+    let c16 = rv64_s(mut m, [8], 0, false)
+    // Nested over-aligned `{ struct __attribute__((aligned(8))) { char a; } s; double b; }`.
+    let _a8 = rv64_s(mut m, [0], 8, false)
+    let a8_ty = (m.types.len() - 1).to_u32()
+    let nested = rv64_s(mut m, [a8_ty, 5], 0, false)
+
+    // lp64 (soft-float): smallest integer coercion <= 8 bytes, [2 x i64] up to 16, else memory.
+    assert rv64_class(m, CAbi.Riscv64Lp64, s0) == "zero void | void | "
+    assert rv64_class(m, CAbi.Riscv64Lp64, s1) == "scalar i8 | i8 | i8"
+    assert rv64_class(m, CAbi.Riscv64Lp64, s2) == "scalar i16 | i16 | i16"
+    assert rv64_class(m, CAbi.Riscv64Lp64, s4) == "scalar i32 | i32 | i32"
+    assert rv64_class(m, CAbi.Riscv64Lp64, s4_2) == "scalar i64 | i64 | i64"
+    assert rv64_class(m, CAbi.Riscv64Lp64, s8) == "scalar i64 | i64 | i64"
+    assert rv64_class(m, CAbi.Riscv64Lp64, s16) == "scalar [2 x i64] | [2 x i64] | [2 x i64]"
+    assert rv64_class(m, CAbi.Riscv64Lp64, s12) == "scalar [2 x i64] | [2 x i64] | [2 x i64]"
+    assert rv64_class(m, CAbi.Riscv64Lp64, s20) == "memory ptr | ptr | ptr noalias nonnull align 8"
+    assert rv64_class(m, CAbi.Riscv64Lp64, f1) == "scalar i32 | i32 | i32"
+    assert rv64_class(m, CAbi.Riscv64Lp64, d1) == "scalar i64 | i64 | i64"
+    assert rv64_class(m, CAbi.Riscv64Lp64, c2) == "scalar i16 | i16 | i16"
+    assert rv64_class(m, CAbi.Riscv64Lp64, c9) == "scalar [2 x i64] | [2 x i64] | [2 x i64]"
+    assert rv64_class(m, CAbi.Riscv64Lp64, c16) == "scalar [2 x i64] | [2 x i64] | [2 x i64]"
+
+    // lp64d (hardware double-precision): 1-2 scalar fields use FP/integer registers.
+    assert rv64_class(m, CAbi.Riscv64Lp64d, s0) == "zero void | void | "
+    assert rv64_class(m, CAbi.Riscv64Lp64d, s1) == "scalar i8 | i8 | i8"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, s8) == "scalar i64 | i64 | i64"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, f1) == "scalar float | float | float"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, d1) == "scalar double | double | double"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, f2) == "scalar { float, float } | { float, float } | { float, float }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, d2) == "scalar { double, double } | { double, double } | { double, double }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, fd) == "scalar { float, double } | { float, double } | { float, double }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, fi) == "scalar { float, i32 } | { float, i32 } | { float, i32 }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, uf) == "scalar { i32, float } | { i32, float } | { i32, float }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, di) == "scalar { double, i32 } | { double, i32 } | { double, i32 }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, i8d) == "scalar { i8, double } | { i8, double } | { i8, double }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, f3) == "scalar [2 x i64] | [2 x i64] | [2 x i64]"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, nested) == "scalar { i8, double } | { i8, double } | { i8, double }"
+    assert rv64_class(m, CAbi.Riscv64Lp64d, s20) == "memory ptr | ptr | ptr noalias nonnull align 8"
+
+    let memo_over = emit_memo_at(m, PtrWidth.B64)
+    let a_nested = c_aggregate_abi_with(m, mut memo_over, CAbi.Riscv64Lp64d, nested, AapcsHfa.Allow, AapcsAlign.Declared)?
+    assert a_nested.size == 16 && a_nested.pair_t0 == "i8" && a_nested.pair_t1 == "double" && a_nested.pair_off0 == 0 && a_nested.pair_off1 == 8
+
+    // Variadic arguments force the integer ABI.
+    assert rv64_class(m, CAbi.Riscv64Lp64d, f2) == "scalar { float, float } | { float, float } | { float, float }"
+    let memo_v = emit_memo_at(m, PtrWidth.B64)
+    let a_v = c_aggregate_param(m, mut memo_v, LlvmTarget.Riscv64Imafdcv, f2, AapcsHfa.Gpr)?
+    assert a_v.ty == "i64"
+}
+
+test "riscv64 target profiles parse and expose rv64 features, ABI, and vector 1.0" {
+    let v = match target_from_name_or_triple("riscv64imafdcv-unknown-none-elf") {
+        .Some(value) => value,
+        .None => { assert false; TargetSpec.Esp32s3 }
+    }
+    let pv = target_profile(v.llvm_target())
+    assert v.llvm_target() == LlvmTarget.Riscv64Imafdcv
+    assert pv.arch == TargetArch.Riscv64 && pv.ptr_width == PtrWidth.B64 && pv.c_abi == CAbi.Riscv64Lp64d
+    assert pv.llvm_triple() == "riscv64-unknown-none-elf"
+    assert pv.llvm_cpu() == "generic-rv64"
+    assert pv.clang_march() == "rv64imafdcv"
+    assert pv.llvm_abi() == "lp64d"
+    assert pv.llvm_features().contains("+v") && pv.llvm_features().contains("+zvl128b")
+    assert pv.has_hard_float_f32() && pv.has_hard_float_f64() && pv.has_vector_v()
+    let imac_spec = match target_from_name_or_triple("riscv64imac") {
+        .Some(value) => value,
+        .None => { assert false; TargetSpec.Esp32s3 }
+    }
+    let imac = target_profile(imac_spec.llvm_target())
+    assert imac.c_abi == CAbi.Riscv64Lp64 && !imac.has_hard_float_f32() && !imac.has_vector_v()
+    assert target_from_name_or_triple("riscv64-unknown-none-elf") is Option.None
+}
+
+test "emit_riscv64_rt_ir emits imac, imafdc, and imafdcv runtimes with 64-bit frames and RVV state" {
+    let imac = (RtInput { target: "riscv64imac-unknown-none-elf", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode: RtMode.Program }).emit_riscv64_rt_ir()?
+    assert imac.contains("target triple = \"riscv64-unknown-none-elf\"")
+    assert imac.contains("target datalayout = \"e-m:e-p:64:64-i64:64-i128:128-n32:64-S128\"")
+    assert imac.contains("!\"target-abi\", !\"lp64\"")
+    assert imac.contains("define weak void @_start()")
+    assert imac.contains("@__blood_heap_start = external hidden global i8")
+    assert imac.contains("addi sp, sp, -256")
+    assert imac.contains("store i64 6272, ptr %msp")
+    assert imac.contains("@__blood_riscv_port_block = internal global [16384 x i8]")
+    assert imac.contains("define weak hidden i64 @__blood_riscv_context_prepare(i64")
+    assert imac.contains("define weak hidden double @__adddf3")
+    assert !imac.contains("fsd f0, 256(sp)")
+    assert !imac.contains("vs1r.v v0")
+
+    let fdc = (RtInput { target: "riscv64imafdc-unknown-none-elf", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode: RtMode.Program }).emit_riscv64_rt_ir()?
+    assert fdc.contains("!\"target-abi\", !\"lp64d\"")
+    assert fdc.contains("addi sp, sp, -528")
+    assert fdc.contains("store i64 14464, ptr %msp")
+    assert fdc.contains("fsd f0, 256(sp)")
+    assert fdc.contains("fld f31, 504(sp)")
+    assert fdc.contains("fscsr t0")
+    assert fdc.contains("li t0, 0x2000")
+    assert !fdc.contains("vs1r.v v0")
+
+    let fdcv = (RtInput { target: "riscv64imafdcv-unknown-none-elf", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode: RtMode.Program }).emit_riscv64_rt_ir()?
+    assert fdcv.contains("store i64 14976, ptr %msp")
+    assert fdcv.contains("csrr t0, vlenb")
+    assert fdcv.contains("vs1r.v v0, (t2)")
+    assert fdcv.contains("vs1r.v v31, (t2)")
+    assert fdcv.contains("vl1r.v v0, (t3)")
+    assert fdcv.contains("vl1r.v v31, (t3)")
+    assert fdcv.contains("csrr t3, vtype")
+    assert fdcv.contains("vsetvl t6, t5, t4")
+    assert fdcv.contains("csrw vcsr, t4")
+    assert fdcv.contains("li t0, 0x200")
+
+    let lib = (RtInput { target: "riscv64imafdc", arena_capacity_bytes: 0u64, unchecked_bounds: false, mode: RtMode.Library }).emit_riscv64_rt_ir()?
+    assert !lib.contains("define weak void @_start()")
+    assert !lib.contains("define weak hidden ptr @memcpy(")
+}

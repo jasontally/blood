@@ -25,8 +25,8 @@ priv fn project_target_spec_no_alloc(s: TargetSpec) -> (TargetProfile, ParsedEnv
     (s.profile(), s.env(), s.default_cpu_flag())
 }
 
-test "TargetSpec covers all 21 distinct targets with zero-alloc projections and Pack roundtrip" {
-    let specs: [TargetSpec; 21] = [
+test "TargetSpec covers all 26 distinct specs with zero-alloc projections and Pack roundtrip" {
+    let specs: [TargetSpec; 26] = [
         TargetSpec.macos(.Aarch64), TargetSpec.macos(.X86_64),
         TargetSpec.apple_app(.Ios(.Device)), TargetSpec.apple_app(.Ios(.Simulator)),
         TargetSpec.apple_app(.MacCatalyst),
@@ -39,6 +39,8 @@ test "TargetSpec covers all 21 distinct targets with zero-alloc projections and 
         .Android,
         TargetSpec.wasm32(.Freestanding), TargetSpec.wasm32(.WasiP1),
         .Esp32s3,
+        .Riscv32Imac, .Riscv32Imafc,
+        .Riscv64Imac, .Riscv64Imafdc, .Riscv64Imafdcv,
     ]
     for i in 0..specs.len() {
         let s = specs[i]
@@ -51,6 +53,8 @@ test "TargetSpec covers all 21 distinct targets with zero-alloc projections and 
             .Aarch64 if apple_os_runs_on_mac(p.os) => .Some("-mcpu=apple-m1"),
             .Aarch64 => .None,
             .Xtensa => .Some("-mcpu=esp32s3"),
+            .Riscv32 => .Some("-march=${p.clang_march()}"),
+            .Riscv64 => .Some("-march=${p.clang_march()}"),
         }
         assert cpu_flag == want_cpu
         assert p.target == s.llvm_target()

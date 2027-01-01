@@ -32,6 +32,7 @@ its own build steps.
 | [`llm-gateway/`](llm-gateway/README.md) | Streaming LLM reverse proxy on `pkg/http` with a 1,024-stream loopback self-test |
 | [`esp32s3/`](esp32s3/README.md) | Bare-metal Xtensa ESP32-S3 heap/integer self-test and C-callable staticlib |
 | [`riscv32/`](riscv32/README.md) | Bare-metal `riscv32imac` / `riscv32imafc` QEMU `virt` self-test and C11 `staticlib` ABI interop |
+| [`riscv64/`](riscv64/README.md) | Bare-metal `riscv64imac` / `riscv64imafdc` / `riscv64imafdcv` QEMU `virt` self-test |
 
 CI does not build this folder. Use the steps in each README to try it.
 

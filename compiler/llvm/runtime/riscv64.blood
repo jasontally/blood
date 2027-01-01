@@ -14,6 +14,13 @@
 /// - Standalone `weak hidden` compiler-rt builtins for soft-float and 128-bit helpers.
 namespace compiler;
 
+/// Hardware units present in the RV64 target: FPU (`F`/`D`) and vector (`V` 1.0).
+@derive(std.Eq, Copy)
+priv struct Rv64Units {
+    fpu: bool,
+    vec: bool,
+}
+
 /// Bare-metal 64-bit RISC-V runtime emission seam for `RtInput`.
 pub trait Riscv64RtEmit {
     /// Emit the self-contained bare-metal RV64 shared runtime IR (`rt.ll`).
@@ -35,20 +42,19 @@ priv fn riscv64_rt_ir(rt: RtInput) -> str fails { BodyGap } {
         _ => fail BodyGap { reason: "bare-metal 64-bit RISC-V runtime requires riscv64imac, riscv64imafdc, or riscv64imafdcv, got ${rt.target}" }
     }
     let p = target_profile(target)
-    let fpu = p.has_hard_float_f32()
-    let vec = p.has_vector_v()
+    let units = Rv64Units { fpu: p.has_hard_float_f32(), vec: p.has_vector_v() }
     let extra_ir = ""
     push_riscv64_exit_hook(mut extra_ir)
-    push_riscv64_target_helpers(mut extra_ir, fpu, vec)
+    push_riscv64_target_helpers(mut extra_ir, units)
     let extra_attrs = "attributes #3 = { naked nounwind \"no-builtins\" }\n"
     if rt.mode is RtMode.Program {
-        push_riscv64_start(mut extra_ir, fpu, vec)
+        push_riscv64_start(mut extra_ir, units)
         extra_attrs.push("attributes #2 = { naked noreturn nounwind \"no-builtins\" }\n")
     }
     // The 64-bit freestanding runtime provides integer, memory, trap, and soft-float builtins.
     // Soft-float target (riscv64imac) needs the IEEE-754 sf/df helpers; hard-float targets keep
     // them weak and unused code is dropped by --gc-sections.
-    if !fpu { push_riscv32_builtins(mut extra_ir) }
+    if !units.fpu { push_riscv32_builtins(mut extra_ir) }
     freestanding_rt_ir(rt, target, riscv64_ram_page_source(), extra_ir, extra_attrs)?
 }
 
@@ -210,7 +216,9 @@ priv fn rv64_restore_vec(mut s: str) {
 /// single-core id, CSRs, 64-bit context prepare/switch, halt, port block, task trampoline, and a
 /// 256-byte aligned 32-entry vectored trap table. The timer dispatcher handles machine timer
 /// interrupts (`mcause` 7) by re-arming `mtimecmp` and calling the tick handler.
-priv fn push_riscv64_target_helpers(mut out: str, fpu: bool, vec: bool) {
+priv fn push_riscv64_target_helpers(mut out: str, units: Rv64Units) {
+    let fpu = units.fpu
+    let vec = units.vec
     let fbytes = rv64_frame_bytes(fpu)
     out.push("define weak hidden i32 @__blood_riscv_irq_save() #0 {\nentry:\n  %v = call i64 asm sideeffect \"csrrci $0, mstatus, 8\", \"=r,~{memory}\"()\n  %r = trunc i64 %v to i32\n  ret i32 %r\n}\n\n")
     out.push("define weak hidden void @__blood_riscv_irq_restore(i32 %level) #0 {\nentry:\n  %b = and i32 %level, 8\n  %nz = icmp ne i32 %b, 0\n  br i1 %nz, label %en, label %dis\nen:\n  call void asm sideeffect \"csrsi mstatus, 8\", \"~{memory}\"()\n  ret void\ndis:\n  call void asm sideeffect \"csrci mstatus, 8\", \"~{memory}\"()\n  ret void\n}\n\n")
@@ -348,7 +356,9 @@ priv fn push_riscv64_exit_hook(mut out: str) {
 }
 
 /// Weak bare-metal `_start` entry placed in `.text.init` for `RtMode.Program` executables.
-priv fn push_riscv64_start(mut out: str, fpu: bool, vec: bool) {
+priv fn push_riscv64_start(mut out: str, units: Rv64Units) {
+    let fpu = units.fpu
+    let vec = units.vec
     let fpu_init = if fpu {
         "  li t0, 0x2000\\0A  csrs mstatus, t0\\0A  fscsr zero\\0A"
     } else {

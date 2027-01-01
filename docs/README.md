@@ -14,5 +14,6 @@ For people working on Blood itself. To learn or use the language, start with [`b
 | [`targets.md`](targets.md) | Supported `--target` values, outputs and status |
 | [`xtensa.md`](xtensa.md) | Bare-metal Xtensa ESP32-S3 (`esp32s3`), staticlib/header and standalone linking |
 | [`riscv32.md`](riscv32.md) | Bare-metal 32-bit RISC-V (`riscv32imac`, `riscv32imafc`), linker scripts, and QEMU |
+| [`riscv64.md`](riscv64.md) | Bare-metal 64-bit RISC-V (`riscv64imac`, `riscv64imafdc`, `riscv64imafdcv`), RVV 1.0 state, and QEMU `virt` |
 | [`windows-bootstrap.md`](windows-bootstrap.md) | Building Blood on Windows |
 | [TLS audit onboarding](../pkg/tls/tls-audit-onboarding.md) | Reviewing `pkg/tls` and `std.crypto` |

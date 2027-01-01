@@ -181,7 +181,8 @@ pub fn riscv64_int_agg(l: TypeLayout) -> CAgg {
     let size = l.size
     if size == 0 { return zero_sized_agg(l) }
     if size <= 8 {
-        return CAgg { pass: CPass.Scalar, ty: "i64", ret: "i64", arg: "i64", size, align: l.align, regs: 8, gprs: 1, sses: 0 }
+        let ty = if size <= 1 { "i8" } else if size <= 2 { "i16" } else if size <= 4 { "i32" } else { "i64" }
+        return CAgg { pass: CPass.Scalar, ty: ty.clone(), ret: ty.clone(), arg: ty, size, align: l.align, regs: 8, gprs: 1, sses: 0 }
     }
     if size <= 16 {
         return CAgg { pass: CPass.Scalar, ty: "[2 x i64]", ret: "[2 x i64]", arg: "[2 x i64]", size, align: l.align, regs: 16, gprs: 2, sses: 0 }

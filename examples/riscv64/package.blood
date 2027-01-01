@@ -1,0 +1,4 @@
+Package {
+    name: "rv64vec"
+    entry: "rv64vec.main"
+}
