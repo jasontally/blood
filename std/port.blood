@@ -94,7 +94,8 @@ pub fn select_machine(machine: Machine) {
         || (machine is Machine.MicrochipIcicle && !port_wide())
         || (machine is Machine.SifiveE && port_wide()) {
         // The RV32 dispatcher distinguishes 0 (ESP32-C6) and QEMU CLINT/PLIC machines (1 virt,
-        // 3 sifive_e); the RV64 runtime is QEMU-only. Fail closed on mixed pairs.
+        // 3 sifive_e); the RV64 runtime covers QEMU CLINT/PLIC machines (virt, sifive_u,
+        // microchip-icicle-kit). Fail closed on mixed pairs.
         assert false
     }
     let v: u32 = match machine {
