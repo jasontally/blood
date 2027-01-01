@@ -23,6 +23,9 @@ priv const RISCV_K230_PLIC_CLAIM0: u64 = 0xF002_00004u64;
 /// and PLIC at 0x70000000 (context-0 claim 0x70200004, UART0 source 44).
 priv const RISCV_MILKV_CLINT: u64 = 0x7400_0000u64;
 priv const RISCV_MILKV_PLIC_CLAIM0: u64 = 0x7020_0004u64;
+/// QEMU riscv-server-ref: ACLINT mtimer at 0x02000000 (mtimecmp +0, mtime +0x7FF8); no PLIC.
+priv const RISCV_REF_MTIMECMP: u64 = 0x0200_0000u64;
+priv const RISCV_REF_MTIME: u64 = 0x0200_7FF8u64;
 
 /// Default weak bare-metal exit hook: halts the core in a `wfi` loop. Board HALs, RTOS shims,
 /// or emulator harnesses (for example the QEMU SiFive test finisher) may define a strong
